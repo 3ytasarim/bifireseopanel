@@ -1,0 +1,299 @@
+@import "tailwindcss";
+
+/*
+ * BIFIRE SEO–GEO CONTROL tasarım sistemi.
+ * Bifire kimliği: kırık beyaz zemin, antrasit menü, metalik bronz vurgu. Açık/koyu tema [data-theme] ile
+ * (varsayılan: sistem tercihi). Tüm metin/zemin çiftleri WCAG AA (≥ 4.5:1) hedefler; küçük metin en az 12 px.
+ */
+:root {
+  --bg: #f4f1eb;
+  --surface: #fffefa;
+  /* Grafik serileri (dataviz referans paleti, doğrulandı) */
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --surface-2: #f6f3ee;
+  --line: #e4ded5;
+  --line-strong: #d2c9bc;
+  --fg: #22272a;
+  --muted: #5d615c;
+  --accent: #a47750;
+  --accent-ink: #7f5634;
+  --accent-soft: #f3e8dc;
+  --on-accent: #fffaf3;
+  --nav: #242829;
+  --nav-fg: #e7e6e1;
+  --nav-muted: #a9aaa4;
+  --nav-active: #3a3935;
+  --danger: #a8443b;
+  --danger-soft: #fbece9;
+  --success: #24705a;
+  --success-soft: #e6f3ec;
+  --warning: #87601f;
+  --warning-soft: #faf0db;
+  --info: #3f6580;
+  --info-soft: #e7eff5;
+  --shadow: 0 1px 2px rgb(35 40 38 / 0.04), 0 8px 24px -12px rgb(35 40 38 / 0.12);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15171a;
+    --surface: #1c1f22;
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
+    --series-6: #0ca30c;
+    --series-7: #9085e9;
+    --surface-2: #23272b;
+    --line: #2f3439;
+    --line-strong: #3d4349;
+    --fg: #ecebe6;
+    --muted: #a9aba5;
+    --accent: #cf9f73;
+    --accent-ink: #e3bd97;
+    --accent-soft: rgb(207 159 115 / 0.14);
+    --on-accent: #1a140e;
+    --nav: #101214;
+    --nav-fg: #e7e6e1;
+    --nav-muted: #9a9b96;
+    --nav-active: #2a2c2e;
+    --danger: #f0958a;
+    --danger-soft: rgb(240 149 138 / 0.13);
+    --success: #79cba3;
+    --success-soft: rgb(121 203 163 / 0.12);
+    --warning: #e6be6a;
+    --warning-soft: rgb(230 190 106 / 0.12);
+    --info: #8fb9da;
+    --info-soft: rgb(143 185 218 / 0.12);
+    --shadow: 0 1px 1px rgb(255 255 255 / 0.03) inset, 0 8px 24px -12px rgb(0 0 0 / 0.6);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #15171a;
+  --surface: #1c1f22;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --surface-2: #23272b;
+  --line: #2f3439;
+  --line-strong: #3d4349;
+  --fg: #ecebe6;
+  --muted: #a9aba5;
+  --accent: #cf9f73;
+  --accent-ink: #e3bd97;
+  --accent-soft: rgb(207 159 115 / 0.14);
+  --on-accent: #1a140e;
+  --nav: #101214;
+  --nav-fg: #e7e6e1;
+  --nav-muted: #9a9b96;
+  --nav-active: #2a2c2e;
+  --danger: #f0958a;
+  --danger-soft: rgb(240 149 138 / 0.13);
+  --success: #79cba3;
+  --success-soft: rgb(121 203 163 / 0.12);
+  --warning: #e6be6a;
+  --warning-soft: rgb(230 190 106 / 0.12);
+  --info: #8fb9da;
+  --info-soft: rgb(143 185 218 / 0.12);
+  --shadow: 0 1px 1px rgb(255 255 255 / 0.03) inset, 0 8px 24px -12px rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
+
+/* `dark:` yardımcıları: kullanıcı seçimi (data-theme) veya seçim yoksa sistem tercihi. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-nav: var(--nav);
+  --color-nav-fg: var(--nav-fg);
+  --color-nav-muted: var(--nav-muted);
+  --color-nav-active: var(--nav-active);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --font-sans: var(--font-inter), "Segoe UI", system-ui, sans-serif;
+  --shadow-card: var(--shadow);
+  --ease-out-expo: var(--ease);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Giriş / şifre ekranları (CRM ile aynı dil): tam ekran şömine fotoğrafı üstünde buzlu cam kart.
+ * Fotoğraf her temada koyu olduğu için bu ekranlar her zaman koyu belirteçleri kullanır.
+ */
+.force-dark {
+  --bg: #11110f;
+  --surface: rgb(255 255 255 / 0.055);
+  --surface-2: rgb(255 255 255 / 0.08);
+  --line: rgb(255 255 255 / 0.1);
+  --line-strong: rgb(255 255 255 / 0.18);
+  --fg: #f1efe9;
+  --muted: #c4c1b7;
+  --accent: #cfa476;
+  --accent-ink: #e6c299;
+  --accent-soft: rgb(207 164 118 / 0.16);
+  --on-accent: #17130e;
+  --danger: #f4a398;
+  --danger-soft: rgb(60 20 16 / 0.55);
+  --success: #8ad6b0;
+  --success-soft: rgb(16 48 34 / 0.55);
+  --warning: #ecc77a;
+  --warning-soft: rgb(56 42 12 / 0.55);
+  --info: #a3c8e4;
+  --info-soft: rgb(16 36 52 / 0.55);
+  color-scheme: dark;
+}
+
+.auth-glass {
+  position: relative;
+  border-radius: 32px;
+  background: rgb(18 14 10 / 0.42);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(26px) saturate(160%);
+  box-shadow:
+    0 35px 70px -15px rgb(0 0 0 / 0.65),
+    inset 0 1.5px 2px rgb(255 255 255 / 0.25),
+    inset 0 -1.5px 2px rgb(255 255 255 / 0.06);
+}
+.auth-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.2px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(135deg, rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.08) 40%, rgb(255 255 255 / 0.03) 60%, rgb(240 138 75 / 0.45));
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.auth-glass input:not([type="hidden"]):not([type="checkbox"]) {
+  min-height: 48px;
+  border-radius: 9999px;
+  padding-inline: 20px;
+  border-color: rgb(255 255 255 / 0.22);
+  background: rgb(255 255 255 / 0.07);
+  color: #fff;
+}
+/* Şifre alanında göz düğmesine yer */
+.auth-glass input.pr-12 {
+  padding-right: 52px;
+}
+.auth-glass input + button {
+  border-radius: 0 9999px 9999px 0;
+  width: 48px;
+}
+.auth-glass input::placeholder {
+  color: rgb(255 255 255 / 0.5);
+}
+.auth-glass input:focus {
+  border-color: #f08a4b;
+  box-shadow: 0 0 0 3px rgb(240 138 75 / 0.25);
+}
+.auth-glass input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.auth-glass label {
+  color: rgb(255 255 255 / 0.9);
+  padding-left: 4px;
+}
+.auth-glass button[type="submit"] {
+  min-height: 50px;
+  border-radius: 9999px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  box-shadow:
+    0 12px 28px -6px rgb(224 112 46 / 0.6),
+    inset 0 1px 1px rgb(255 255 255 / 0.35);
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-rise {
+  animation: rise-in 0.6s var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

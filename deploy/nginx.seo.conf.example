@@ -1,0 +1,39 @@
+# /etc/nginx/sites-available/seo.bifiresomine.com  (örnek — sertifika yolları certbot sonrası oluşur)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name seo.bifiresomine.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name seo.bifiresomine.com;
+
+    ssl_certificate     /etc/letsencrypt/live/seo.bifiresomine.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/seo.bifiresomine.com/privkey.pem;
+
+    # Panel yalnız küçük dosya alır (Google JSON anahtarı ≤ 20 KB, takvim CSV'si).
+    client_max_body_size 2m;
+
+    # Uygulama güvenlik başlıklarını kendisi üretir; arama motoru engeli burada da tekrarlanır.
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    location = /robots.txt {
+        default_type text/plain;
+        return 200 "User-agent: *\nDisallow: /\n";
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3740;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        # "Şimdi üret" ve PDF indirme birkaç saniye sürebilir.
+        proxy_read_timeout 120s;
+    }
+}
