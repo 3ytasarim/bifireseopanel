@@ -1,7 +1,7 @@
+import { verifiedConversions } from "./conversions";
 import type { PlanStage, Severity } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { localProfilesBlock } from "./gbp-view";
-import { leadsBlock } from "./crm-view";
 import { ISSUE_RULES } from "@/lib/site/issues";
 import { pathOf } from "@/lib/site/url";
 import {
@@ -16,11 +16,13 @@ import {
   type MonthRow,
 } from "@/lib/reports/monthly";
 import { biggestMovers, competitorTable, countTop, groupTop10, overtakes, significantMoves } from "@/lib/reports/rankings";
-import { buildActions, dayDate, totals, ymd, type ActionSignals, type ReportAction } from "@/lib/reports/weekly";
+import { buildActions, dayDate, totals, typeGroup, ymd, type ActionSignals, type ReportAction } from "@/lib/reports/weekly";
 import { STAGE_LABEL } from "./content-plan";
 import { balanceLine, rankingPairs, taskSummary } from "./report-data";
+import { dataStatus } from "./report-data-status";
+import { issueResolution, topPages, type GuideBlock, type PageGroups } from "@/lib/reports/monthly-extra";
 import { aiMonth, backlinkMonths } from "./report-faz3";
-import { ctrSignals, integrationConnected, pageSums, psiSection, typeContribution } from "./report-weekly";
+import { ctrSignals, integrationConnected, noData, pageSums, psiSection, typeContribution } from "./report-weekly";
 
 /**
  * Aylık raporun verisini toplar (salt okuma). Ay: İstanbul takvimine göre son tamamlanmış takvim ayı.
@@ -34,29 +36,34 @@ const range = (start: Date, end: Date) => ({ start: ymd(start), end: ymd(end) })
 
 type Month = ReturnType<typeof monthBounds>;
 
-async function gscSection(projectId: string, months: Month[], signals: ActionSignals): Promise<MonthlyReport["gsc"]> {
-  if (!(await integrationConnected(projectId, "GSC"))) return { state: "not_connected" };
+type PageSums = Awaited<ReturnType<typeof pageSums>>;
+type GscResult = { gsc: MonthlyReport["gsc"]; pages: { cur: PageSums; prev: PageSums; total: number } | null };
+
+async function gscSection(projectId: string, months: Month[], signals: ActionSignals): Promise<GscResult> {
+  if (!(await integrationConnected(projectId, "GSC"))) return { gsc: { state: "not_connected" }, pages: null };
   const cur = months[months.length - 1];
   const prev = months[months.length - 2];
   const days = await prisma.gscSiteDay.findMany({ where: { projectId, device: "ALL", date: { gte: months[0].start, lte: cur.end } }, select: { date: true, clicks: true, impressions: true, position: true } });
-  if (!days.length) return { state: "no_data", note: "Bu üç ay için Search Console verisi yok." };
+  if (!days.length) return { gsc: await noData(projectId, "GSC", "Bu üç ay için Search Console verisi yok."), pages: null };
   const rows: MonthRow[] = months.map((m) => {
     const inMonth = days.filter((d) => d.date >= m.start && d.date <= m.end);
     return { month: monthKey(m.start), range: range(m.start, m.end), totals: totals(inMonth), days: inMonth.length, daysInMonth: m.daysInMonth };
   });
   const last = days.reduce((a, d) => (d.date > a ? d.date : a), days[0].date);
   const [curPages, prevPages] = await Promise.all([pageSums(projectId, cur.start, cur.end), pageSums(projectId, prev.start, prev.end), ctrSignals(projectId, last, signals)]);
-  const byType = await typeContribution(projectId, curPages, prevPages, rows[rows.length - 1].totals.clicks);
-  return { state: "ok", months: rows, byType };
+  const total = rows[rows.length - 1].totals.clicks;
+  const byType = await typeContribution(projectId, curPages, prevPages, total);
+  return { gsc: { state: "ok", months: rows, byType }, pages: { cur: curPages, prev: prevPages, total } };
 }
 
 async function ga4Section(projectId: string, cur: Month, prev: Month): Promise<MonthlyReport["ga4"]> {
   if (!(await integrationConnected(projectId, "GA4"))) return { state: "not_connected" };
-  const [c, p] = await Promise.all([
+  const [c, p, verified] = await Promise.all([
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: { gte: cur.start, lte: cur.end } }, _sum: { sessions: true, keyEvents: true }, _count: true }),
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: { gte: prev.start, lte: prev.end } }, _sum: { sessions: true, keyEvents: true } }),
+    verifiedConversions(projectId, { gte: cur.start, lte: cur.end }, { gte: prev.start, lte: prev.end }),
   ]);
-  if (!c._count) return { state: "no_data", note: "Bu ay için GA4 verisi yok." };
+  if (!c._count) return noData(projectId, "GA4", "Bu ay için GA4 verisi yok.");
   return {
     state: "ok",
     range: range(cur.start, cur.end),
@@ -64,6 +71,7 @@ async function ga4Section(projectId: string, cur: Month, prev: Month): Promise<M
     keyEvents: c._sum.keyEvents ?? 0,
     prevSessions: p._sum.sessions ?? 0,
     prevKeyEvents: p._sum.keyEvents ?? 0,
+    verified,
   };
 }
 
@@ -88,9 +96,11 @@ async function rankingsSection(projectId: string, cur: Month, prev: Month, signa
     compared: compared.length,
     top3: now.top3,
     top10: now.top10,
+    top50: now.top50,
     // Fark yalnız iki ölçümü olan kelimelerde: yeni eklenen kelimeler artış gibi görünmesin.
     prevTop3: before.top3 + (now.top3 - nowCompared.top3),
     prevTop10: before.top10 + (now.top10 - nowCompared.top10),
+    prevTop50: before.top50 + (now.top50 - nowCompared.top50),
     up: movers.up,
     down: movers.down,
     competitors: competitorTable(pairs, names),
@@ -131,6 +141,56 @@ async function priorities(projectId: string, signals: ActionSignals): Promise<Re
   return [...rules.slice(0, urgentFirst), task, ...rules.slice(urgentFirst)].slice(0, 5);
 }
 
+/** Kategori/ürün tablosu ve rehber katkısı; Search Console sayfa toplamlarından (GSC yoksa aynı "yok" durumu). */
+async function pageBlocks(projectId: string, gsc: GscResult, month: Month): Promise<{ pageGroups: PageGroups; guides: GuideBlock }> {
+  if (!gsc.pages || gsc.gsc.state !== "ok") {
+    const u = gsc.gsc.state === "ok" ? { state: "no_data" as const } : gsc.gsc;
+    return { pageGroups: u, guides: u };
+  }
+  const { cur, prev: before, total } = gsc.pages;
+  const rows = await prisma.page.findMany({ where: { projectId }, select: { url: true, path: true, title: true, type: true, status: true, publishedAt: true } });
+  const pages = rows.map((p) => ({ url: p.url, path: p.path, title: p.title, group: typeGroup(p.type) }));
+  const categories = topPages(cur, before, pages, "Kategori");
+  const products = topPages(cur, before, pages, "Ürün");
+  const guidesAll = topPages(cur, before, pages, "Rehber", 100_000);
+  const guideRows = rows.filter((p) => typeGroup(p.type) === "Rehber");
+  const liveGuides = guideRows.filter((p) => p.status === "PUBLISHED");
+  const sum = (k: "clicks" | "prevClicks" | "impressions") => guidesAll.rows.reduce((a, r) => a + r[k], 0);
+  const clicks = sum("clicks");
+  const newGuides = liveGuides
+    .filter((p) => p.publishedAt && p.publishedAt >= month.from && p.publishedAt < month.to)
+    .sort((a, b) => a.publishedAt!.getTime() - b.publishedAt!.getTime())
+    .map((p) => ({ path: p.path, title: p.title, publishedAt: ymd(p.publishedAt!), clicks: cur.get(p.url)?.clicks ?? 0 }));
+  let ga4: { sessions: number; keyEvents: number } | null = null;
+  if (await integrationConnected(projectId, "GA4")) {
+    const g = await prisma.ga4LandingDay.aggregate({ where: { projectId, landingPage: { in: guideRows.map((p) => p.path) }, date: { gte: month.start, lte: month.end } }, _sum: { sessions: true, keyEvents: true } });
+    ga4 = { sessions: g._sum.sessions ?? 0, keyEvents: Math.round(g._sum.keyEvents ?? 0) };
+  }
+  return {
+    pageGroups: { state: "ok", categories: categories.rows, products: products.rows, categoryTotal: categories.total, productTotal: products.total },
+    guides: {
+      state: "ok",
+      clicks,
+      prevClicks: sum("prevClicks"),
+      impressions: sum("impressions"),
+      share: total ? clicks / total : null,
+      live: liveGuides.length,
+      withClicks: guidesAll.rows.filter((r) => r.clicks > 0).length,
+      top: guidesAll.rows.filter((r) => r.clicks > 0).slice(0, 10),
+      newGuides,
+      ga4,
+    },
+  };
+}
+
+async function issueBlock(projectId: string, month: Month) {
+  const issues = await prisma.crawlIssue.findMany({
+    where: { projectId, firstSeenAt: { lt: month.to }, OR: [{ resolvedAt: null }, { resolvedAt: { gte: month.from } }] },
+    select: { severity: true, firstSeenAt: true, resolvedAt: true },
+  });
+  return issueResolution(issues, month.from, month.to);
+}
+
 export async function buildMonthlyReport(projectId: string, now = new Date()): Promise<MonthlyReport> {
   const month = lastCompletedMonth(now);
   const months = [shiftMonth(month.start, -2), shiftMonth(month.start, -1), month.start].map(monthBounds);
@@ -140,7 +200,7 @@ export async function buildMonthlyReport(projectId: string, now = new Date()): P
   const signals: ActionSignals = { openAlerts: [], seriousIssues: [], lowCtr: [], striking: [], overdue: [], notIndexed: [], slowMobile: [], orphans: [] };
 
   const overdueWhere = { projectId, stage: { in: ["PLANNED", "WRITTEN"] as PlanStage[] }, plannedDate: { lt: today } };
-  const [gsc, ga4, rankings, tasks, balance, stages, overdue, overdueTotal, backlinks, ai, local, leads] = await Promise.all([
+  const [gscRes, ga4, rankings, tasks, balance, stages, overdue, overdueTotal, backlinks, ai, local, issues, sources] = await Promise.all([
     gscSection(projectId, months, signals),
     ga4Section(projectId, month, prev),
     rankingsSection(projectId, month, prev, signals),
@@ -152,10 +212,12 @@ export async function buildMonthlyReport(projectId: string, now = new Date()): P
     backlinkMonths(projectId, monthKey(month.start), month.to),
     aiMonth(projectId, month.from, month.to),
     localProfilesBlock(projectId, month.from, month.to),
-    leadsBlock(projectId, month.from, month.to),
+    issueBlock(projectId, month),
+    dataStatus(projectId, month),
     psiSection(projectId, now, signals),
     healthSignals(projectId, signals),
   ]);
+  const { pageGroups, guides } = await pageBlocks(projectId, gscRes, month);
   signals.overdue = overdue;
   signals.overdueTasks = tasks.overdue.map((t) => ({ title: t.title }));
   const stageCount = (xs: PlanStage[]) => stages.filter((s) => xs.includes(s.stage)).reduce((a, s) => a + s._count, 0);
@@ -166,7 +228,7 @@ export async function buildMonthlyReport(projectId: string, now = new Date()): P
     project,
     period: range(month.start, month.end),
     generatedAt: now.toISOString(),
-    gsc,
+    gsc: gscRes.gsc,
     ga4,
     content: {
       planned: stages.reduce((a, s) => a + s._count, 0),
@@ -183,7 +245,10 @@ export async function buildMonthlyReport(projectId: string, now = new Date()): P
     backlinks,
     ai,
     local,
-    leads,
+    pageGroups,
+    guides,
+    issues,
+    sources,
     pending: MONTHLY_PENDING,
   };
 }

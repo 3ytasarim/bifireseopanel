@@ -11,6 +11,8 @@ export class DataForSeoError extends Error {
   constructor(
     message: string,
     public readonly code: number | null,
+    /** Ücretli istek gönderildi ama yanıt alınamadı (zaman aşımı/ağ): ücret alınmış olabilir, kendiliğinden tekrar denenmez. */
+    public readonly uncertain = false,
   ) {
     super(message);
     this.name = "DataForSeoError";
@@ -40,7 +42,18 @@ const userDataSchema = z.object({
     .optional(),
 });
 
-export type DataForSeoAccount = { login: string | null; balanceUsd: number; costUsd: number };
+/** `apiKeys`: hesap bilgisinde (rates.limits, price) görülen API ailesi anahtarları; aile erişiminin ücretsiz göstergesi. */
+export type DataForSeoAccount = { login: string | null; balanceUsd: number; costUsd: number; apiKeys: string[] };
+
+const objKeys = (v: unknown): string[] => (v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
+
+/** rates.limits.{minute,day}, money.limits.day ve price altındaki aile anahtarları (yanıt biçimi değişse de hata vermez). */
+export function accountApiKeys(r: Record<string, unknown>): string[] {
+  const rates = (r.rates ?? {}) as { limits?: { minute?: unknown; day?: unknown } };
+  const money = (r.money ?? {}) as { limits?: { day?: unknown } };
+  const keys = [...objKeys(rates.limits?.minute), ...objKeys(rates.limits?.day), ...objKeys(money.limits?.day), ...objKeys(r.price)];
+  return [...new Set(keys.filter((k) => !k.startsWith("total_")))].sort();
+}
 
 export function explainCode(code: number | null, fallback: string) {
   if (code === 40100 || code === 401) return "Kimlik bilgileri reddedildi. API kullanıcı adı ve API parolasını kontrol edin (hesap parolası değil).";
@@ -75,5 +88,5 @@ export async function fetchAccount(
   if (!task || task.status_code !== 20000) throw new DataForSeoError(explainCode(task?.status_code ?? null, task?.status_message ?? "DataForSEO görevi başarısız"), task?.status_code ?? null);
   const r = task.result?.[0];
   if (!r) throw new DataForSeoError("DataForSEO hesap bilgisi boş döndü.", null);
-  return { login: r.login ?? null, balanceUsd: r.money.balance, costUsd: body.cost ?? 0 };
+  return { login: r.login ?? null, balanceUsd: r.money.balance, costUsd: body.cost ?? 0, apiKeys: accountApiKeys(r as Record<string, unknown>) };
 }

@@ -41,7 +41,7 @@ git clone <özel-depo> /var/www/bifire-seo-geo && cd /var/www/bifire-seo-geo
 # .env'i oluşturun (§1), sonra:
 npm ci                    # --omit=dev KULLANMAYIN: derleme ve migration geliştirme paketlerine ihtiyaç duyar
 npx prisma migrate deploy # DIRECT_URL ile; "No pending migrations" beklenir
-npm run db:seed           # tekrar çalıştırılabilir: proje, 7 entegrasyon, 10 zamanlayıcı
+npm run db:seed           # tekrar çalıştırılabilir: proje, 8 entegrasyon, 19 zamanlayıcı; kapsamdan çıkan kayıtları (CRM) temizler
 npm run build
 pm2 start deploy/ecosystem.config.cjs && pm2 save
 ```

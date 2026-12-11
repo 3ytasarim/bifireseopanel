@@ -3,14 +3,12 @@
 import { redirect } from "next/navigation";
 import { z } from "@/lib/zod";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
 import { audit } from "@/lib/audit";
-import { decrypt } from "@/lib/crypto";
 import { rateLimit } from "@/lib/rate-limit";
 import { fieldErrors, type ActionState } from "@/lib/action";
 import { burnPasswordTime, hashPassword, passwordSchema, verifyPassword } from "@/lib/auth/password";
 import { completeMfa, createSession, destroyCurrentSession, getSession, requestMeta, revokeAllSessions } from "@/lib/auth/session";
-import { verifyTotp } from "@/lib/auth/totp";
+import { consumeTotp } from "@/lib/auth/mfa";
 import { findValidToken, issueAuthToken } from "@/lib/auth/tokens";
 import { normalizeEmail } from "@/lib/normalize";
 import { sendMail } from "@/lib/mailer";
@@ -77,9 +75,9 @@ export async function verifyMfa(_: ActionState, fd: FormData): Promise<ActionSta
     await destroyCurrentSession();
     return { ok: false, message: "Çok fazla hatalı kod. Lütfen yeniden giriş yapın." };
   }
-  const user = await prisma.user.findUnique({ where: { id: session.user.id }, select: { id: true, mfaSecretEnc: true } });
-  const code = String(fd.get("code") ?? "");
-  if (!user?.mfaSecretEnc || !verifyTotp(decrypt(user.mfaSecretEnc, env().DATA_ENCRYPTION_KEY), code)) {
+  const user = session.user;
+  // Kod tek kullanımlık: aynı kod (çalınmış/omuz üstünden görülmüş) ikinci kez kabul edilmez.
+  if (!(await consumeTotp(user.id, String(fd.get("code") ?? "")))) {
     await audit({ actorId: session.user.id, action: "login_failed", entityType: "user", entityId: session.user.id, summary: "Hatalı 2FA kodu" });
     return { ok: false, errors: { code: "Doğrulama kodu hatalı ya da süresi geçmiş." } };
   }

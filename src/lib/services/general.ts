@@ -2,7 +2,6 @@ import "server-only";
 import type { GeneralAnalysis, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { localProfilesBlock } from "./gbp-view";
-import { leadsBlock } from "./crm-view";
 import { paidAllowed } from "@/lib/balance";
 import { getSetting } from "@/lib/settings";
 import { enqueue } from "@/lib/jobs/queue";
@@ -380,7 +379,6 @@ export async function buildGeneralReport(projectId: string, a: Ids, now = new Da
     ai: aiBlock,
     aiCitations,
     local: await localProfilesBlock(projectId, new Date(now.getTime() - 30 * 86_400_000), now),
-    leads: await leadsBlock(projectId, new Date(now.getTime() - 30 * 86_400_000), now, { topPages: 15 }),
   };
   const rules = buildActions(signals, 3);
   const extra = faz3Actions(base);

@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Radar } from "lucide-react";
-import type { Prisma, Severity } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { ActionForm } from "@/components/ui/action-form";
 import { Badge, btn, Card, cn, DataTable, EmptyState, Metric, Notice, PageHeader, SourceChip } from "@/components/ui/primitives";
 import { requireActor } from "@/lib/auth/guard";
 import { prisma } from "@/lib/db";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { getProject } from "@/lib/project";
+import { issueFilter, issueOrder, issueWhere } from "@/lib/services/list-filters";
 import { ISSUE_RULES, SEVERITY_ORDER, SEVERITY_VIEW } from "@/lib/site/issues";
 import { pathOf } from "@/lib/site/url";
 import { crawlNow } from "../ayarlar/actions";
@@ -29,17 +30,12 @@ export default async function TechnicalSeoPage({ searchParams }: { searchParams:
   const actor = await requireActor();
   const project = await getProject();
   const sp = await searchParams;
-  const severity = (SEVERITY_ORDER as string[]).includes(one(sp.onem)) ? (one(sp.onem) as Severity) : null;
-  const type = ISSUE_RULES[one(sp.tur)] ? one(sp.tur) : null;
-  const resolved = one(sp.durum) === "cozuldu";
+  const filter = issueFilter(sp);
+  const { severity, type, resolved } = filter;
   const pageNo = Math.max(1, Number.parseInt(one(sp.s), 10) || 1);
 
-  const where: Prisma.CrawlIssueWhereInput = {
-    projectId: project.id,
-    resolvedAt: resolved ? { not: null } : null,
-    ...(severity ? { severity } : {}),
-    ...(type ? { type } : {}),
-  };
+  const where = issueWhere(project.id, filter);
+  const exportQs = new URLSearchParams(Object.entries({ onem: severity, tur: type, durum: resolved ? "cozuldu" : null }).filter((e): e is [string, string] => Boolean(e[1])));
   const [alerts, runs, bySeverity, byType, total, issues] = await Promise.all([
     prisma.alert.findMany({ where: { projectId: project.id, resolvedAt: null }, orderBy: [{ severity: "asc" }, { openedAt: "asc" }], select: { id: true, title: true, severity: true, openedAt: true } }),
     prisma.crawlRun.findMany({ where: { projectId: project.id }, orderBy: { startedAt: "desc" }, take: 8 }),
@@ -48,7 +44,7 @@ export default async function TechnicalSeoPage({ searchParams }: { searchParams:
     prisma.crawlIssue.count({ where }),
     prisma.crawlIssue.findMany({
       where,
-      orderBy: resolved ? [{ resolvedAt: "desc" }] : [{ severity: "asc" }, { type: "asc" }, { firstSeenAt: "asc" }],
+      orderBy: issueOrder(filter),
       skip: (pageNo - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
     }),
@@ -97,7 +93,14 @@ export default async function TechnicalSeoPage({ searchParams }: { searchParams:
         eyebrow="Tarama"
         title="Teknik SEO"
         description="Sitenin yayındaki sayfaları her pazar 02:00'da taranır (saniyede bir istek, robots.txt kurallarına uyarak). Sorunlar düzelince bir sonraki taramada kendiliğinden kapanır."
-        actions={actor.role === "ADMIN" ? <ActionForm action={crawlNow} label="Şimdi tara" pendingText="Kuyruğa alınıyor…" inline /> : null}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <a href={`/teknik-seo/disa-aktar${exportQs.size ? `?${exportQs}` : ""}`} className={cn(btn.base, btn.secondary)}>
+              CSV indir
+            </a>
+            {actor.role === "ADMIN" ? <ActionForm action={crawlNow} label="Şimdi tara" pendingText="Kuyruğa alınıyor…" inline /> : null}
+          </div>
+        }
       />
       <TechTabs active="tarama" counts={{ tasks: taskCount }} />
 
@@ -364,6 +367,10 @@ function describe(type: string, detail: Prisma.JsonValue): string {
       return `“${d.title}” · ${d.count} sayfada: ${list(d.others)}`;
     case "meta_duplicate":
       return `${d.count} sayfada aynı: ${list(d.others)}`;
+    case "content_duplicate":
+      return `Aynı metin ${d.count} sayfada: ${list(d.others)}`;
+    case "content_similar":
+      return `${Number(d.count) - 1} benzer sayfa (fark ${d.distance}/64): ${list(d.others)}`;
     case "h1_multiple":
       return `${d.count} adet H1`;
     case "img_alt_missing":

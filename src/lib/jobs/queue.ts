@@ -70,7 +70,7 @@ export async function touchJob(jobId: string) {
   await prisma.job.update({ where: { id: jobId }, data: { lockedAt: new Date() } }).catch(() => undefined);
 }
 
-async function touchSchedule(job: ClaimedJob, status: "SUCCESS" | "DEAD_LETTER" | "SKIPPED", error: string | null) {
+async function touchSchedule(job: ClaimedJob, status: "SUCCESS" | "DEAD_LETTER" | "SKIPPED" | "VERIFY_PENDING", error: string | null) {
   if (!job.scheduleId) return;
   await prisma.schedule.update({ where: { id: job.scheduleId }, data: { lastStatus: status, lastError: error } }).catch(() => undefined);
 }
@@ -86,6 +86,12 @@ export async function completeJob(job: ClaimedJob, result: Prisma.InputJsonValue
 export async function skipJob(job: ClaimedJob, reason: string) {
   await prisma.job.update({ where: { id: job.id }, data: { status: "SKIPPED", completedAt: new Date(), lockedAt: null, lockedBy: null, lastError: reason.slice(0, 2000) } });
   await touchSchedule(job, "SKIPPED", reason.slice(0, 500));
+}
+
+/** Ücretli istek belirsiz bitti: tekrar denenmez, yönetici doğrulayana kadar bekler. */
+export async function verifyPendingJob(job: ClaimedJob, reason: string) {
+  await prisma.job.update({ where: { id: job.id }, data: { status: "VERIFY_PENDING", completedAt: new Date(), lockedAt: null, lockedBy: null, lastError: reason.slice(0, 2000) } });
+  await touchSchedule(job, "VERIFY_PENDING", reason.slice(0, 500));
 }
 
 export async function failJob(job: ClaimedJob, error: unknown) {

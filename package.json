@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "kabul": "tsx --conditions=react-server scripts/kabul.ts",
     "check": "npm run typecheck && npm run lint && npm test",
     "db:generate": "prisma generate",
     "db:migrate:dev": "prisma migrate dev",

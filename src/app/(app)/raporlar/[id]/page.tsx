@@ -53,6 +53,12 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
             <a href={`/raporlar/${report.id}/pdf`} className={cn(btn.base, btn.secondary)}>
               PDF indir
             </a>
+            <a href={`/raporlar/${report.id}/excel`} className={cn(btn.base, btn.secondary)}>
+              Excel
+            </a>
+            <a href={`/raporlar/${report.id}/csv`} className={cn(btn.base, btn.secondary)}>
+              CSV
+            </a>
             {actor.role === "ADMIN" ? <ActionForm action={sendReportToMe.bind(null, report.id)} label="Bana gönder" pendingText="Gönderiliyor…" inline /> : null}
           </div>
         }

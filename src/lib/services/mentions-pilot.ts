@@ -1,10 +1,7 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
-import { getSecret } from "@/lib/secrets";
 import { getSetting } from "@/lib/settings";
-import { secretKey } from "@/lib/integrations/catalog";
 import { enqueue } from "@/lib/jobs/queue";
 import { paidAllowed } from "@/lib/balance";
 import { analyzeMentions } from "@/lib/ai/mentions";
@@ -14,7 +11,9 @@ import type { ClientOpts, Creds } from "@/lib/providers/dataforseo-serp";
 import { estimateMentions, MENTIONS_ENDPOINT, MentionsTaskError, mentionsCoverage, searchMentions, type Coverage, type MentionTarget } from "@/lib/providers/dataforseo-mentions";
 import { latestBalance } from "./dataforseo-account";
 import { aiSubjects } from "./ai";
-import { DataForSeoNotConfigured, RunRefused } from "./serp";
+import { RunRefused } from "./serp";
+import { reserveBudget, withReservation } from "./budget";
+import { EndpointDisabled, dataForSeoClient } from "./dataforseo-client";
 
 /**
  * Faz 4 Adım 3 — LLM Mentions pilotu (tek seferlik, onaylı). Google AI Overview yanıtlarında:
@@ -33,10 +32,7 @@ export type PilotDeps = { client?: Client };
 
 async function client(projectId: string, deps?: PilotDeps): Promise<Client> {
   if (deps?.client) return deps.client;
-  const [login, password] = await Promise.all([getSecret(projectId, secretKey("DATAFORSEO", "login")), getSecret(projectId, secretKey("DATAFORSEO", "password"))]);
-  if (!login || !password) throw new DataForSeoNotConfigured();
-  const e = env();
-  return { creds: { login, password }, opts: { baseUrl: e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined } };
+  return dataForSeoClient(projectId, { needs: ["ai_optimization.llm_mentions"] });
 }
 
 /** Pilot formunun önerileri: en yüksek hacimli 10 aktif kelime, marka yazımı ve alan adı. */
@@ -111,7 +107,8 @@ export async function requestPilot(projectId: string, actorId: string | null, in
         : `LLM Mentions konum listesinde ${cov.locationCode} kodlu konum yok. Ücretli istek atılmadı.`,
     );
   }
-  const pilot = await prisma.llmMentionPilot.create({
+  const resv = await reserveBudget(projectId, { family: "ai_optimization", label: `LLM Mentions pilotu (${targets.length} sorgu)`, estimatedUsd, trigger: "MANUAL", createdById: actorId });
+  const pilot = await withReservation(resv, "mentions", () => prisma.llmMentionPilot.create({
     data: {
       projectId,
       locationCode: cov.locationCode,
@@ -122,7 +119,7 @@ export async function requestPilot(projectId: string, actorId: string | null, in
       createdById: actorId,
       queries: { create: targets.map((t, i) => ({ order: i, kind: t.kind, target: t.kind === "DOMAIN" ? t.domain : t.keyword })) },
     },
-  });
+  }));
   const job = await enqueue({ type: "mentions.pilot", projectId, payload: { pilotId: pilot.id }, paid: true, maxAttempts: 2, createdById: actorId });
   await prisma.llmMentionPilot.update({ where: { id: pilot.id }, data: { jobId: job.id } });
   return { pilot, estimatedUsd, coverage: cov, queries: targets.length };
@@ -170,10 +167,10 @@ export async function runPilot(pilotId: string, jobId: string | null = null, dep
       ]);
     } catch (e) {
       const cost = e instanceof MentionsTaskError ? round6(e.costUsd) : 0;
-      const message = e instanceof DataForSeoError ? e.message : "Beklenmeyen hata.";
-      if (!(e instanceof DataForSeoError)) console.error("[mentions]", e instanceof Error ? e.message : e);
+      const message = e instanceof DataForSeoError || e instanceof EndpointDisabled ? e.message : "Beklenmeyen hata.";
+      if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) console.error("[mentions]", e instanceof Error ? e.message : e);
       await prisma.$transaction([
-        prisma.apiUsage.create({ data: { projectId: pilot.projectId, jobId, provider: "DATAFORSEO", endpoint: MENTIONS_ENDPOINT, costUsd: cost, units: 0, ok: false } }),
+        ...(e instanceof EndpointDisabled ? [] : [prisma.apiUsage.create({ data: { projectId: pilot.projectId, jobId, provider: "DATAFORSEO", endpoint: MENTIONS_ENDPOINT, costUsd: cost, units: 0, ok: false } })]),
         prisma.llmMentionQuery.update({ where: { id: q.id }, data: { status: "FAILED", costUsd: cost, error: message.slice(0, 300) } }),
         prisma.llmMentionPilot.update({ where: { id: pilotId }, data: { actualUsd: { increment: cost } } }),
       ]);

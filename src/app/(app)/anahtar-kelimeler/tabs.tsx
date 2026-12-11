@@ -3,6 +3,7 @@ import { cn } from "@/components/ui/primitives";
 
 const TABS = [
   { key: "siralama", label: "Sıralama", href: "/anahtar-kelimeler" },
+  { key: "rakipler", label: "Rakip sıraları", href: "/anahtar-kelimeler/rakipler" },
   { key: "kelimeler", label: "Kelime yönetimi", href: "/anahtar-kelimeler/kelimeler" },
   { key: "gsc", label: "Search Console sorguları", href: "/anahtar-kelimeler/gsc" },
   { key: "bing", label: "Bing", href: "/anahtar-kelimeler/bing" },

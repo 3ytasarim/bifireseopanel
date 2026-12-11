@@ -11,6 +11,8 @@ import { prisma } from "@/lib/db";
 import { fmtDate } from "@/lib/format";
 import { MODULES } from "@/lib/modules";
 import { getProject } from "@/lib/project";
+import { getSetting } from "@/lib/settings";
+import { MAIN_LOCATION } from "@/lib/serp/locations";
 import type { RankBand } from "@/lib/serp/core";
 import { liveCostPerKeyword } from "@/lib/services/keywords";
 import { bandCounts, rankMatrix, SLOTS } from "@/lib/services/rankings";
@@ -39,21 +41,31 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
   const project = await getProject();
   const sp = await searchParams;
   const band = BANDS.find((b) => b.key === one(sp.band))?.key ?? null;
+  const [locs, measurement] = await Promise.all([getSetting(project.id, "locations"), getSetting(project.id, "measurement")]);
+  const reqLoc = one(sp.konum);
+  const location = reqLoc && locs.list.some((l) => l.key === reqLoc) ? reqLoc : MAIN_LOCATION;
+  const locName = locs.list.find((l) => l.key === location)?.label ?? null;
   const filter = { group: one(sp.group)?.slice(0, 40) ?? null, band, q: one(sp.q)?.slice(0, 100) ?? null };
 
   const [{ rows, total }, groups, liveCost, keywordCount] = await Promise.all([
-    rankMatrix(project.id, filter),
+    rankMatrix(project.id, { ...filter, location }),
     prisma.keywordGroup.findMany({ where: { projectId: project.id }, orderBy: { name: "asc" }, select: { name: true } }),
     liveCostPerKeyword(project.id),
     prisma.keyword.count({ where: { projectId: project.id, active: true } }),
   ]);
   const volumes = await latestVolumes(rows.map((r) => r.id));
-  const allRows = filter.group || filter.band || filter.q ? (await rankMatrix(project.id)).rows : rows;
+  const allRows = filter.group || filter.band || filter.q ? (await rankMatrix(project.id, { location })).rows : rows;
   const counts = bandCounts(allRows);
-  const measured = allRows.filter((r) => r.lastMeasuredAt).length;
-  const lastAt = allRows.reduce<Date | null>((m, r) => (r.lastMeasuredAt && (!m || r.lastMeasuredAt > m) ? r.lastMeasuredAt : m), null);
+  const measuredAt = (r: (typeof allRows)[number]) => Object.values(r.cells).reduce<Date | null>((m, c) => (c && (!m || c.measuredAt > m) ? c.measuredAt : m), null);
+  const measured = allRows.filter((r) => measuredAt(r)).length;
+  const lastAt = allRows.reduce<Date | null>((m, r) => {
+    const at = measuredAt(r);
+    return at && (!m || at > m) ? at : m;
+  }, null);
   const liveCostText = liveCost.toLocaleString("tr-TR", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   const qs = new URLSearchParams(Object.entries(filter).filter((e): e is [string, string] => Boolean(e[1])));
+  const fullQs = new URLSearchParams(qs);
+  if (location) fullQs.set("konum", location);
 
   const table = (
     <DataTable
@@ -74,7 +86,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
                   <Badge tone="warning">Hedef URL değil</Badge>
                 </span>
               ) : null}
-              {!r.lastMeasuredAt ? <Badge tone="info">Ölçülmedi</Badge> : null}
+              {!Object.keys(r.cells).length ? <Badge tone="info">Ölçülmedi</Badge> : null}
             </div>
           </div>,
           <span key="v" className="tabular whitespace-nowrap" title={volumes.get(r.id)?.avg12 != null ? `12 ay ortalaması ${volumes.get(r.id)!.avg12!.toLocaleString("tr-TR")}` : undefined}>
@@ -111,11 +123,11 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
       <PageHeader
         eyebrow={mod.eyebrow}
         title={mod.title}
-        description="Takip edilen kelimelerde Bifire'nin Google sırası: Türkiye geneli organik (mobil + masaüstü, ilk 100) ve İstanbul merkezli harita. Sıra, ölçüm anındaki tek bir arama sonucudur; Search Console'daki ortalama konumdan farklı olabilir."
+        description={`Takip edilen kelimelerde Bifire'nin Google sırası: ana konumda ${measurement.countryName} geneli organik (mobil + masaüstü, ilk 100) ve ${measurement.mapsLabel} merkezli harita; ek konumlar Ayarlar › Ölçüm'den eklenir. Sıra, ölçüm anındaki tek bir arama sonucudur; Search Console'daki ortalama konumdan farklı olabilir.`}
         actions={
           total ? (
             // Route handler (CSV): <Link> onu RSC olarak önceden yüklemeye çalışıp askıda kalıyordu; düz bağlantı.
-            <a href={`/anahtar-kelimeler/disa-aktar?${qs}`} className={cn(btn.base, btn.secondary)}>
+            <a href={`/anahtar-kelimeler/disa-aktar?${fullQs}`} className={cn(btn.base, btn.secondary)}>
               <Download aria-hidden className="size-4" /> CSV
             </a>
           ) : null
@@ -149,8 +161,8 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
             <Metric label="İlk 100'de yok" value={measured ? counts.none : null} hint={`${measured}/${allRows.length} kelime ölçüldü`} />
           </div>
 
-          <Card title="Sıralama matrisi" description={`${keywordCount} aktif kelime · değişim bir önceki ölçüme göre`}>
-            <form method="get" className="mb-4 grid gap-3 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end">
+          <Card title={locName ? `Sıralama matrisi · ${locName}` : "Sıralama matrisi"} description={`${keywordCount} aktif kelime · değişim aynı konumdaki bir önceki ölçüme göre`}>
+            <form method="get" className={cn("mb-4 grid gap-3 sm:items-end", locs.list.length ? "sm:grid-cols-[1fr_auto_auto_auto_auto]" : "sm:grid-cols-[1fr_auto_auto_auto]")}>
               <label className="flex min-w-0 flex-col gap-1.5 text-[13px] font-semibold">
                 Kelime ara
                 <input name="q" defaultValue={filter.q ?? ""} placeholder="ör. bioetanol" className={inputClass} />
@@ -166,6 +178,20 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
                   ))}
                 </select>
               </label>
+              {locs.list.length ? (
+                <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
+                  Konum
+                  <select name="konum" defaultValue={location} className={inputClass}>
+                    <option value="">Ana konum ({measurement.countryName} / {measurement.mapsLabel})</option>
+                    {locs.list.map((l) => (
+                      <option key={l.key} value={l.key}>
+                        {l.label}
+                        {l.active ? "" : " (pasif)"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <label className="flex flex-col gap-1.5 text-[13px] font-semibold">
                 Sıra
                 <select name="band" defaultValue={filter.band ?? ""} className={inputClass}>
@@ -181,7 +207,7 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
                 <button type="submit" className={cn(btn.base, btn.secondary)}>
                   Uygula
                 </button>
-                {qs.size ? (
+                {fullQs.size ? (
                   <Link href="/anahtar-kelimeler" className={cn(btn.base, btn.ghost)}>
                     Temizle
                   </Link>
@@ -198,8 +224,8 @@ export default async function RankingPage({ searchParams }: { searchParams: Prom
               >
                 {table}
                 <p className="text-xs text-muted">
-                  Şimdi ölç: kelime başına ≈ {liveCostText} USD (canlı kuyruk). Zamanlı haftalık ölçüm aynı işi yaklaşık üçte bir fiyatına yapar.{" "}
-                  <TextLink href="/ayarlar/bakiye">Bakiye ve maliyet</TextLink>
+                  Şimdi ölç: kelime başına ≈ {liveCostText} USD (canlı kuyruk), yalnız ana konum. Zamanlı haftalık ölçüm aynı işi yaklaşık üçte bir fiyatına yapar ve aktif ek konumları da ölçer.{" "}
+                  <TextLink href="/api-control-center/butce">Bütçe ve maliyet</TextLink>
                 </p>
               </ActionForm>
             ) : (

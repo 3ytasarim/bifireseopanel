@@ -1,5 +1,6 @@
 import { parse, type HTMLElement } from "node-html-parser";
 import { normalizeUrl, sameOrigin } from "./url";
+import { fingerprint } from "./fingerprint";
 
 /**
  * Bir HTML sayfasından SEO alanlarını ve iç bağlantıları çıkarır (saf modül).
@@ -15,6 +16,8 @@ export type Extracted = {
   h1Count: number;
   h1: string | null;
   wordCount: number;
+  textHash: string | null;
+  simhash: string | null;
   imagesMissingAlt: number;
   internalLinks: ExtractedLink[];
 };
@@ -67,6 +70,7 @@ export function extractPage(html: string, pageUrl: string): Extracted {
     h1Count: h1s.length,
     h1: clean(h1s[0]?.textContent)?.slice(0, 300) ?? null,
     wordCount,
+    ...fingerprint(text),
     imagesMissingAlt,
     internalLinks: [...seen.values()],
   };

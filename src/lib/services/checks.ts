@@ -30,11 +30,16 @@ export const ALERT_TYPE_LABEL: Record<string, string> = {
   ssl_error: "SSL sertifikası okunamadı",
   ai_mention_lost: "AI yanıtlarında anılma kaybı",
   backlink_lost: "Önemli bağlantı kaybedildi",
+  extlink_lost: "Dış yayındaki bağlantı kayboldu",
 };
 
 export const AI_ALERT_PREFIX = "ai_";
 export const BACKLINK_ALERT_PREFIX = "backlink_";
 export const GBP_ALERT_PREFIX = "gbp_";
+/** Bütçe eşik uyarıları (services/budget.ts) kendi senkronunda açılır/kapanır. */
+export const BUDGET_ALERT_PREFIX = "budget_";
+/** Dış yayın bağlantı uyarıları (services/external.ts) kendi kontrolünde açılır/kapanır. */
+export const EXTLINK_ALERT_PREFIX = "extlink_";
 
 const DAY = 86_400_000;
 
@@ -133,7 +138,7 @@ export async function collectFindings(projectId: string) {
 export async function reconcileAlerts(projectId: string, findings: Finding[]) {
   const now = new Date();
   // AI görünürlüğü ve backlink uyarıları kendi çalıştırmalarında açılır/kapanır; günlük kontrol onlara dokunmaz.
-  const open = await prisma.alert.findMany({ where: { projectId, resolvedAt: null, NOT: [{ type: { startsWith: AI_ALERT_PREFIX } }, { type: { startsWith: BACKLINK_ALERT_PREFIX } }, { type: { startsWith: GBP_ALERT_PREFIX } }] } });
+  const open = await prisma.alert.findMany({ where: { projectId, resolvedAt: null, NOT: [{ type: { startsWith: AI_ALERT_PREFIX } }, { type: { startsWith: BACKLINK_ALERT_PREFIX } }, { type: { startsWith: GBP_ALERT_PREFIX } }, { type: { startsWith: BUDGET_ALERT_PREFIX } }, { type: { startsWith: EXTLINK_ALERT_PREFIX } }] } });
   const k = (t: string, key: string) => `${t}\u0000${key}`;
   const openByKey = new Map(open.map((a) => [k(a.type, a.key), a]));
   const seen = new Set<string>();
@@ -177,6 +182,7 @@ export async function notifyAlerts(projectId: string) {
   const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId }, select: { name: true } });
   const panel = env().APP_URL.replace(/\/+$/, "");
   const sev = { CRITICAL: "KRİTİK", HIGH: "Yüksek", MEDIUM: "Orta", LOW: "Düşük" } as const;
+  const onlyBudget = opened.length > 0 && opened.every((a) => a.type.startsWith(BUDGET_ALERT_PREFIX));
   const lines: string[] = [];
   if (opened.length) {
     lines.push("Yeni sorunlar:", ...opened.map((a) => `  • [${sev[a.severity]}] ${a.title}`), "");
@@ -184,9 +190,11 @@ export async function notifyAlerts(projectId: string) {
   if (resolved.length) {
     lines.push("Düzelenler:", ...resolved.map((a) => `  ✓ ${a.title}`), "");
   }
-  if (panel) lines.push(`Ayrıntılar: ${panel}/teknik-seo`);
+  if (panel) lines.push(`Ayrıntılar: ${panel}${onlyBudget ? "/api-control-center/butce" : "/teknik-seo"}`);
   const critical = opened.some((a) => a.severity === "CRITICAL");
-  const subject = opened.length
+  const subject = onlyBudget
+    ? `${critical ? "[KRİTİK] " : ""}${project.name}: DataForSEO bütçe uyarısı`
+    : opened.length
     ? `${critical ? "[KRİTİK] " : ""}${project.name}: ${opened.length} yeni site sorunu${resolved.length ? `, ${resolved.length} düzeldi` : ""}`
     : `${project.name}: ${resolved.length} site sorunu düzeldi`;
   await sendMail(to.join(", "), subject, lines.join("\n"));

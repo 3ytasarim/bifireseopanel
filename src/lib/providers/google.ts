@@ -137,7 +137,7 @@ export async function listGscSites(sa: ServiceAccount, opts: FetchOpts = {}) {
 export async function gscQuery(
   sa: ServiceAccount,
   property: string,
-  q: { startDate: string; endDate: string; dimensions: ("date" | "page" | "query" | "device")[]; dataState?: "final" | "all" },
+  q: { startDate: string; endDate: string; dimensions: ("date" | "page" | "query" | "device" | "country")[]; dataState?: "final" | "all" },
   opts: FetchOpts = {},
 ): Promise<GscRow[]> {
   const url = `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(property)}/searchAnalytics/query`;

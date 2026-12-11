@@ -1,10 +1,7 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
-import { getSecret } from "@/lib/secrets";
 import { getSetting } from "@/lib/settings";
-import { secretKey } from "@/lib/integrations/catalog";
 import { enqueue } from "@/lib/jobs/queue";
 import { paidAllowed } from "@/lib/balance";
 import { RuleError } from "@/lib/errors";
@@ -14,7 +11,9 @@ import type { ClientOpts, Creds } from "@/lib/providers/dataforseo-serp";
 import { businessInfoLive, getReviewTask, postReviewTask, type BusinessInfo } from "@/lib/providers/dataforseo-business";
 import { estimateWeekly, INFO_LIVE_USD, lowReviewAlerts, MAX_COMPETITOR_PROFILES, parseProfileQuery, REVIEWS_FIRST_DEPTH, REVIEWS_WEEKLY_DEPTH, reviewRows, round6 } from "@/lib/gbp/core";
 import { GBP_ALERT_PREFIX, notifyAlerts } from "./checks";
-import { DataForSeoNotConfigured, RunRefused } from "./serp";
+import { RunRefused } from "./serp";
+import { reservedSync } from "./budget";
+import { EndpointDisabled, dataForSeoClient } from "./dataforseo-client";
 
 /**
  * İşletme profili ve yorumlar (Faz 4 Adım 1). next/* içe aktarmaz: worker ve web ortak kullanır.
@@ -54,12 +53,10 @@ async function expandShortLink(raw: string, fetchImpl: typeof fetch = fetch) {
   }
 }
 
-async function client(projectId: string, deps?: GbpDeps): Promise<Client> {
+/** `collect`: yalnız ücretsiz yorum sonucu alma; ödenmiş görevler uç sonradan pasif yapılsa da toplanır. */
+async function client(projectId: string, deps?: GbpDeps, collect = false): Promise<Client> {
   if (deps?.client) return deps.client;
-  const [login, password] = await Promise.all([getSecret(projectId, secretKey("DATAFORSEO", "login")), getSecret(projectId, secretKey("DATAFORSEO", "password"))]);
-  if (!login || !password) throw new DataForSeoNotConfigured();
-  const e = env();
-  return { creds: { login, password }, opts: { baseUrl: e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined } };
+  return dataForSeoClient(projectId, collect ? {} : { needs: ["business_data.google_business_info", "reviews.google"] });
 }
 
 async function location(projectId: string) {
@@ -136,8 +133,8 @@ export async function lookupProfile(projectId: string, input: { competitorId: st
     costUsd = r.costUsd;
     await usage(projectId, null, "business_data/google/my_business_info/live", costUsd, info ? 1 : 0, true);
   } catch (e) {
-    await usage(projectId, null, "business_data/google/my_business_info/live", (e as { costUsd?: number }).costUsd ?? 0, 0, false);
-    throw e instanceof DataForSeoError ? new RuleError(e.message) : e;
+    if (!(e instanceof EndpointDisabled)) await usage(projectId, null, "business_data/google/my_business_info/live", (e as { costUsd?: number }).costUsd ?? 0, 0, false);
+    throw e instanceof DataForSeoError || e instanceof EndpointDisabled ? new RuleError(e.message) : e;
   }
   if (!info || !info.title) throw new RuleError("Bu aramayla Google'da işletme bulunamadı. Haritalar bağlantısını ya da ad + şehir girin.");
   const dup = await prisma.gbpProfile.findFirst({ where: { projectId, status: "CONFIRMED", OR: [...(info.cid ? [{ cid: info.cid }] : []), ...(info.placeId ? [{ placeId: info.placeId }] : [])] }, select: { id: true } });
@@ -174,8 +171,16 @@ export async function gbpEstimate(projectId: string) {
   return { profiles: profiles.length, ownDepth: depth, estimatedUsd: estimateWeekly(profiles.length, depth) };
 }
 
-/** Haftalık çekim. Tekrar deneme ödeme yapmaz: son 6 saatte ölçülen profil atlanır, açık yorum görevi varsa yenisi gönderilmez. */
+/** Haftalık çekim (bütçe rezervasyonuyla). */
 export async function runWeeklyGbp(projectId: string, jobId: string | null, deps?: GbpDeps) {
+  if (deps) return runWeeklyGbpInner(projectId, jobId, deps); // testler: bütçe katmanı yok
+  const est = await gbpEstimate(projectId);
+  if (!est.profiles) return runWeeklyGbpInner(projectId, jobId);
+  return reservedSync(projectId, { family: "business_data", label: `İşletme profilleri (${est.profiles} profil)`, estimatedUsd: est.estimatedUsd, trigger: "SCHEDULED" }, () => runWeeklyGbpInner(projectId, jobId));
+}
+
+/** Tekrar deneme ödeme yapmaz: son 6 saatte ölçülen profil atlanır, açık yorum görevi varsa yenisi gönderilmez. */
+async function runWeeklyGbpInner(projectId: string, jobId: string | null, deps?: GbpDeps) {
   const c = await client(projectId, deps);
   const now = deps?.now ?? new Date();
   const [est, balance, loc] = await Promise.all([gbpEstimate(projectId), getSetting(projectId, "balance"), location(projectId)]);
@@ -203,10 +208,10 @@ export async function runWeeklyGbp(projectId: string, jobId: string | null, deps
       ]);
       measured++;
     } catch (e) {
-      if (!(e instanceof DataForSeoError)) throw e;
+      if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) throw e;
       failed++;
       costUsd += (e as { costUsd?: number }).costUsd ?? 0;
-      await usage(projectId, jobId, "business_data/google/my_business_info/live", (e as { costUsd?: number }).costUsd ?? 0, 0, false);
+      if (!(e instanceof EndpointDisabled)) await usage(projectId, jobId, "business_data/google/my_business_info/live", (e as { costUsd?: number }).costUsd ?? 0, 0, false);
       await prisma.gbpProfile.update({ where: { id: p.id }, data: { lastError: e.message.slice(0, 300) } });
     }
   }
@@ -224,9 +229,9 @@ export async function runWeeklyGbp(projectId: string, jobId: string | null, deps
       await enqueue({ type: "gbp.collect", projectId, runAt: new Date(Date.now() + COLLECT_EVERY_MS), maxAttempts: 3 });
       reviewTask = true;
     } catch (e) {
-      if (!(e instanceof DataForSeoError)) throw e;
+      if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) throw e;
       await prisma.gbpReviewTask.update({ where: { id: task.id }, data: { status: "FAILED", error: e.message.slice(0, 300), collectedAt: new Date() } });
-      await usage(projectId, jobId, "business_data/google/reviews/task_post", 0, 0, false);
+      if (!(e instanceof EndpointDisabled)) await usage(projectId, jobId, "business_data/google/reviews/task_post", 0, 0, false);
     }
   }
   return { profiles: profiles.length, measured, failed, reviewTask, costUsd: round6(costUsd) };
@@ -234,7 +239,7 @@ export async function runWeeklyGbp(projectId: string, jobId: string | null, deps
 
 /** Açık yorum görevlerini toplar; hazır olmayanlar için kendini yeniden kuyruğa alır. */
 export async function collectReviews(projectId: string, deps?: GbpDeps) {
-  const c = await client(projectId, deps);
+  const c = await client(projectId, deps, true);
   const now = deps?.now ?? new Date();
   const tasks = await prisma.gbpReviewTask.findMany({ where: { projectId, status: "RUNNING", providerTaskId: { not: null } } });
   let pending = 0;

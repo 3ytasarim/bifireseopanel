@@ -1,3 +1,4 @@
+import { unstable_rethrow } from "next/navigation";
 import { z } from "@/lib/zod";
 
 /** Server action'ların tek tip dönüşü. Alan hataları formda ilgili alanın altında gösterilir. */
@@ -33,6 +34,8 @@ export function formObject(fd: FormData): Record<string, string> {
 
 /** Bilinen iş kuralı hatalarını kullanıcıya göster, beklenmeyenleri gizleyip logla. */
 export function failure(e: unknown): ActionState {
+  // Next'in yönlendirme/404 sinyalleri hata değildir (ör. 2FA'sız yönetici Hesabım'a yönlenir): olduğu gibi geçer.
+  unstable_rethrow(e);
   if (e instanceof Error && (e.name === "ForbiddenError" || e.name === "RuleError")) return { ok: false, message: e.message };
   console.error("[action]", e);
   return { ok: false, message: "Beklenmeyen bir hata oluştu. Lütfen tekrar deneyin." };

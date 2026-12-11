@@ -9,6 +9,7 @@ import { prisma } from "@/lib/db";
 import { fmtDateTime, fmtUsd } from "@/lib/format";
 import { getProject } from "@/lib/project";
 import { getSetting } from "@/lib/settings";
+import { APPROACH_SHORT } from "@/lib/content/core";
 import { callEstimate, INTENT_LABEL, MANUAL_MAX_CALLS, normalizePrompt, PLATFORM_LABEL, PROMPT_ACTIVE_MAX, type AiIntentName } from "@/lib/ai/core";
 import { gscQuestion, suggestedPrompts } from "@/lib/ai/suggestions";
 import type { LlmPlatform } from "@/lib/providers/dataforseo-llm";
@@ -78,6 +79,7 @@ export default async function PromptsPage({ searchParams }: { searchParams: Prom
             <span className={cn("break-words", !p.active && "text-muted")}>{p.text}</span>
             <div className="mt-1 flex flex-wrap gap-1">
               <Badge>{INTENT_LABEL[p.intent as AiIntentName]}</Badge>
+              {p.approach ? <Badge tone="info">{APPROACH_SHORT[p.approach]}</Badge> : null}
               <Badge tone={p.source === "USER" ? "accent" : "neutral"}>{SOURCE_LABEL[p.source]}</Badge>
               {p.note ? <span className="text-xs text-muted">{p.note}</span> : null}
             </div>
@@ -125,7 +127,7 @@ export default async function PromptsPage({ searchParams }: { searchParams: Prom
             </Link>
           }
         >
-          <EditPromptForm id={editing.id} value={{ text: editing.text, intent: editing.intent, note: editing.note ?? "" }} />
+          <EditPromptForm id={editing.id} value={{ text: editing.text, intent: editing.intent, note: editing.note ?? "", approach: editing.approach }} />
         </Card>
       ) : null}
 

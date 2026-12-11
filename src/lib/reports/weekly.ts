@@ -1,4 +1,6 @@
+import type { VerifiedConversions } from "./conversion";
 import type { LocalProfiles } from "./faz4-sections";
+import type { SourceStatus } from "./data-status";
 import type { AiWeek, BacklinkWeek } from "./faz3-sections";
 import type { PageType, Severity, TaskPriority } from "@prisma/client";
 import type { Overtake, RankMove } from "./rankings";
@@ -8,14 +10,15 @@ import type { Overtake, RankMove } from "./rankings";
  * Rapor üretildiği anda bu yapıyla JSON olarak dondurulur. Yapı değişirse `version` artırılır; eski raporlar
  * eski sürümle okunmaya devam eder (alanlar yalnız eklenir, anlamı değiştirilmez).
  */
-export const WEEKLY_REPORT_VERSION = 4;
+export const WEEKLY_REPORT_VERSION = 5;
 const DAY = 86_400_000;
 const TZ_OFFSET_MS = 3 * 3_600_000; // İstanbul sabit UTC+3 (yaz saati yok)
 
 export type Totals = { clicks: number; impressions: number; ctr: number | null; position: number | null };
 export type Mover = { key: string; clicks: number; prevClicks: number; delta: number; impressions: number };
 export type TypeRow = { group: TypeGroup; clicks: number; prevClicks: number; impressions: number; share: number | null };
-export type Unavailable = { state: "not_connected" | "no_data"; note?: string };
+/** Bağlı değil / bağlı ama veri yok / bağlı, veri yok ve son istek hata verdi (v5+; eski raporlarda yok). */
+export type Unavailable = { state: "not_connected" | "no_data" | "error"; note?: string };
 export type DayRange = { start: string; end: string };
 
 export type WeeklyReport = {
@@ -41,7 +44,7 @@ export type WeeklyReport = {
       }
     | Unavailable;
   ga4:
-    | { state: "ok"; range: DayRange; sessions: number; prevSessions: number; engaged: number; keyEvents: number; prevKeyEvents: number; events: { name: string; count: number }[] }
+    | { state: "ok"; range: DayRange; sessions: number; prevSessions: number; engaged: number; keyEvents: number; prevKeyEvents: number; events: { name: string; count: number }[]; verified?: VerifiedConversions }
     | Unavailable;
   index: { inspected: number; indexed: number; notIndexed: number; published: number } | null;
   content: {
@@ -73,6 +76,8 @@ export type WeeklyReport = {
   ai?: AiWeek;
   /** v4+: işletme profilleri ve yeni yorumlar (Faz 4). */
   local?: LocalProfiles;
+  /** v5+: veri kaynaklarının durumu (bağlı değil / veri yok / API hatası / sıfır / veri var). */
+  sources?: SourceStatus[];
   /** Henüz bağlanmamış bölümler (uydurma rakam yerine açıkça belirtilir). */
   pending: { title: string; phase: string }[];
 };

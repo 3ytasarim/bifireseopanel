@@ -8,7 +8,7 @@ import { fmtDateTime } from "@/lib/format";
 import { getProject } from "@/lib/project";
 import { listSecretMeta } from "@/lib/secrets";
 import { prisma } from "@/lib/db";
-import { clearGoogleServiceAccount, clearIntegration, generateCrmSecret, generateSiteSecret, saveGoogleServiceAccount, saveIntegrationSecrets, syncCrmNow, syncGoogleNow, syncInventoryNow, testGoogle, testIntegration } from "../actions";
+import { clearGoogleServiceAccount, clearIntegration, generateSiteSecret, saveGoogleServiceAccount, saveIntegrationSecrets, syncGoogleNow, syncInventoryNow, testGoogle, testIntegration } from "../actions";
 import { SERVICE_ACCOUNT_KEY } from "@/lib/services/google";
 import { inputClass } from "@/components/ui/input-class";
 import { cn } from "@/components/ui/primitives";
@@ -74,7 +74,7 @@ function DataForSeoActivation({ a, connected }: { a: Activation; connected: bool
         <h3 className="text-[14px] font-semibold">Bu bağlantıyla çalışan işler</h3>
         <p className="text-xs text-muted">
           {a.balanceUsd !== null ? `Son bakiye: ${a.balanceUsd.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD · ` : ""}
-          <Link href="/ayarlar/zamanlayicilar" className="font-semibold text-accent-ink underline-offset-4 hover:underline">
+          <Link href="/api-control-center/gorevler" className="font-semibold text-accent-ink underline-offset-4 hover:underline">
             Zamanlayıcılar
           </Link>
         </p>
@@ -105,13 +105,12 @@ export default async function IntegrationsPage() {
     listSecretMeta(project.id),
     prisma.integration.findUnique({ where: { projectId_kind: { projectId: project.id, kind: "SITE" } }, select: { config: true, lastSyncAt: true } }),
     prisma.page.count({ where: { projectId: project.id, status: { not: "REMOVED" } } }),
-    prisma.integration.findMany({ where: { projectId: project.id, kind: { in: ["GSC", "GA4", "PAGESPEED", "CRM"] } }, select: { kind: true, config: true, lastSyncAt: true } }),
+    prisma.integration.findMany({ where: { projectId: project.id, kind: { in: ["GSC", "GA4", "PAGESPEED"] } }, select: { kind: true, config: true, lastSyncAt: true } }),
     dataForSeoActivation(project.id),
     getSetting(project.id, "openai"),
   ]);
   const gcfg = (k: string) => (googleRows.find((r) => r.kind === k)?.config ?? {}) as { property?: string; propertyId?: string; clientEmail?: string; lastDate?: string };
   const gsync = (k: string) => googleRows.find((r) => r.kind === k)?.lastSyncAt ?? null;
-  const crmConfig = (googleRows.find((r) => r.kind === "CRM")?.config ?? {}) as { lastFrom?: string; lastTo?: string; lastTotal?: number };
   const saMeta = secrets.find((s) => s.key === SERVICE_ACCOUNT_KEY) ?? null;
   const siteConfig = (siteRow?.config ?? {}) as { baseUrl?: string; lastSource?: "EXPORT" | "SITEMAP"; lastCount?: number };
   const secretMap = new Map(secrets.map((s) => [s.key, s]));
@@ -217,25 +216,6 @@ export default async function IntegrationsPage() {
               </div>
             ) : null}
             {i.kind === "DATAFORSEO" ? <DataForSeoActivation a={dfs} connected={i.status === "OK"} /> : null}
-
-            {i.kind === "CRM" ? (
-              <div className="mt-6 grid gap-6 border-t border-line pt-5 lg:grid-cols-2">
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[14px] font-semibold">Sır üret</h3>
-                  <p className="text-[13px] text-muted">Panel yeni bir sır üretir, şifreli saklar ve bir kez gösterir. Değeri CRM sunucusundaki .env dosyasına SEO_SUMMARY_SECRET olarak yapıştırın.</p>
-                  <ActionForm action={generateCrmSecret} label="Yeni sır üret" pendingText="Üretiliyor…" confirm={secretMap.has(secretKey("CRM", "hmacSecret")) ? "Yeni sır üretilirse mevcut sır geçersiz olur; CRM'deki değeri de değiştirmeniz gerekir. Devam edilsin mi?" : undefined} />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <h3 className="text-[14px] font-semibold">Talep özeti</h3>
-                  <p className="text-[13px] text-muted">
-                    {gsync("CRM")
-                      ? `Son çekim: ${fmtDateTime(gsync("CRM")!)} · ${crmConfig.lastFrom ?? "?"} – ${crmConfig.lastTo ?? "?"} arası ${crmConfig.lastTotal ?? 0} talep`
-                      : "Henüz çekilmedi. Bağlantı doğrulanınca her gün 07:50'de otomatik çalışır."}
-                  </p>
-                  <ActionForm action={syncCrmNow} label="Talepleri şimdi çek" pendingText="Kuyruğa alınıyor…" />
-                </div>
-              </div>
-            ) : null}
 
             {i.kind === "SITE" ? (
               <div className="mt-6 grid gap-6 border-t border-line pt-5 lg:grid-cols-3">

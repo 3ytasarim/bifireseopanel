@@ -10,6 +10,8 @@ import { rateLimit } from "@/lib/rate-limit";
 import { z } from "@/lib/zod";
 import { confirmProfile, lookupProfile, removeProfile, requestGbpNow } from "@/lib/services/gbp";
 import { DataForSeoNotConfigured, RunRefused } from "@/lib/services/serp";
+import { prisma } from "@/lib/db";
+import { LISTING_PLATFORM_LABEL, listingSchema } from "@/lib/local/listings";
 
 async function guard(key: string, limit = 30) {
   const actor = await assertAdmin();
@@ -78,6 +80,45 @@ export async function requestGbpNowAction(_: ActionState): Promise<ActionState> 
     return { ok: true, message: `Sıraya alındı: ${est.profiles} profil. Profil bilgileri birkaç dakikada, yorumlar 5–30 dakikada gelir.` };
   } catch (e) {
     if (e instanceof DataForSeoNotConfigured || e instanceof RunRefused) return { ok: false, message: e.message };
+    return failure(e);
+  }
+}
+
+// ───────────── Google dışı kayıtlar (elle takip) ─────────────
+
+export async function saveListing(id: string | null, _: ActionState, fd: FormData): Promise<ActionState> {
+  const values = formObject(fd);
+  try {
+    const { actor, project } = await guard("listing", 120);
+    const p = listingSchema.safeParse(values);
+    if (!p.success) return { ok: false, message: "Alanları kontrol edin.", errors: fieldErrors(p.error), values };
+    let saved;
+    if (id) {
+      const cur = await prisma.localListing.findFirst({ where: { id, projectId: project.id } });
+      if (!cur) throw new RuleError("Kayıt bulunamadı.");
+      saved = await prisma.localListing.update({ where: { id }, data: p.data });
+    } else {
+      if ((await prisma.localListing.count({ where: { projectId: project.id } })) >= 50) throw new RuleError("En fazla 50 kayıt tutulabilir.");
+      saved = await prisma.localListing.create({ data: { ...p.data, projectId: project.id, createdById: actor.id } });
+    }
+    await audit({ actorId: actor.id, action: "local_listing_saved", entityType: "local_listing", entityId: saved.id, summary: `${LISTING_PLATFORM_LABEL[saved.platform]}: ${saved.name}` });
+    refresh();
+    return { ok: true, message: id ? "Kayıt güncellendi." : "Kayıt eklendi." };
+  } catch (e) {
+    return { ...failure(e), values };
+  }
+}
+
+export async function deleteListing(id: string, _: ActionState): Promise<ActionState> {
+  try {
+    const { actor, project } = await guard("listing", 120);
+    const cur = await prisma.localListing.findFirst({ where: { id, projectId: project.id } });
+    if (!cur) throw new RuleError("Kayıt bulunamadı.");
+    await prisma.localListing.delete({ where: { id } });
+    await audit({ actorId: actor.id, action: "local_listing_deleted", entityType: "local_listing", entityId: id, summary: `${LISTING_PLATFORM_LABEL[cur.platform]}: ${cur.name}` });
+    refresh();
+    return { ok: true, message: "Kayıt silindi." };
+  } catch (e) {
     return failure(e);
   }
 }

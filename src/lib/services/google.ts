@@ -88,7 +88,7 @@ export async function syncSearchConsole(projectId: string, opts: { jobId?: strin
   const end = addDays(today, -2);
   const backfill = !config.backfilledAt;
   const start = backfill ? new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - BACKFILL_MONTHS, today.getUTCDate())) : addDays(end, -9);
-  const stats = { days: 0, pageRows: 0, queryRows: 0, backfill };
+  const stats = { days: 0, pageRows: 0, queryRows: 0, segmentRows: 0, backfill };
   try {
     for (const w of dateWindows(start, end, backfill ? 30 : 10)) {
       const range = { startDate: ymd(w.start), endDate: ymd(w.end) };
@@ -143,6 +143,20 @@ export async function syncSearchConsole(projectId: string, opts: { jobId?: strin
       const data = [...merged.values()];
       for (let i = 0; i < data.length; i += 5000) await prisma.gscQueryWeek.createMany({ data: data.slice(i, i + 5000), skipDuplicates: true });
       stats.queryRows += data.length;
+
+      // Cihaz × ülke kırılımı (sorgu ve sayfa için ayrı).
+      const range = { startDate: ymd(monday), endDate: ymd(sunday) };
+      const [qs, ps] = await Promise.all([
+        gscQuery(sa, property, { ...range, dimensions: ["query", "device", "country"] }),
+        gscQuery(sa, property, { ...range, dimensions: ["page", "device", "country"] }),
+      ]);
+      const seg = segmentRows(projectId, monday, [
+        ...qs.map((r) => ({ kind: "query" as const, key: r.keys[0].slice(0, 500), device: r.keys[1], country: r.keys[2], clicks: r.clicks, impressions: r.impressions, position: r.position })),
+        ...ps.map((r) => ({ kind: "page" as const, key: pageKey(r.keys[0]), device: r.keys[1], country: r.keys[2], clicks: r.clicks, impressions: r.impressions, position: r.position })),
+      ]);
+      await prisma.gscSegmentWeek.deleteMany({ where: { projectId, weekStart: monday } });
+      for (let i = 0; i < seg.length; i += 5000) await prisma.gscSegmentWeek.createMany({ data: seg.slice(i, i + 5000), skipDuplicates: true });
+      stats.segmentRows += seg.length;
     }
     await markResult(row.id, config, null, { backfilledAt: config.backfilledAt ?? new Date().toISOString(), lastDate: ymd(end) });
   } catch (e) {
@@ -223,7 +237,7 @@ export async function syncAnalytics(projectId: string, opts: { jobId?: string | 
       const range = { startDate: ymd(w.start), endDate: ymd(w.end) };
       const [landing, events] = await Promise.all([
         ga4OrganicReport(sa, propertyId, { ...range, dimensions: ["date", "landingPage"], metrics: ["sessions", "engagedSessions", "keyEvents"] }),
-        ga4OrganicReport(sa, propertyId, { ...range, dimensions: ["date", "eventName"], metrics: ["keyEvents"] }),
+        ga4OrganicReport(sa, propertyId, { ...range, dimensions: ["date", "eventName"], metrics: ["eventCount", "keyEvents"] }),
       ]);
       const lmap = new Map<string, Prisma.Ga4LandingDayCreateManyInput>();
       for (const r of landing) {
@@ -239,8 +253,8 @@ export async function syncAnalytics(projectId: string, opts: { jobId?: string | 
         } else lmap.set(k, { projectId, date, landingPage: path, sessions: r.values[0], engagedSessions: r.values[1], keyEvents: r.values[2] });
       }
       const ev: Prisma.Ga4EventDayCreateManyInput[] = events
-        .filter((r) => r.values[0] > 0)
-        .map((r) => ({ projectId, date: ga4Date(r.dims[0])!, eventName: r.dims[1].slice(0, 100), count: r.values[0] }))
+        .filter((r) => r.values[0] > 0 || r.values[1] > 0)
+        .map((r) => ({ projectId, date: ga4Date(r.dims[0])!, eventName: r.dims[1].slice(0, 100), eventCount: r.values[0], count: r.values[1] }))
         .filter((r) => r.date);
       const where = { projectId, date: { gte: w.start, lte: w.end } };
       await prisma.ga4LandingDay.deleteMany({ where });
@@ -258,6 +272,26 @@ export async function syncAnalytics(projectId: string, opts: { jobId?: string | 
     throw e;
   }
   return stats;
+}
+
+type Segment = { kind: "query" | "page"; key: string; device: string; country: string; clicks: number; impressions: number; position: number };
+
+/** Normalleştirme sonrası aynı anahtara düşen satırları birleştirir (konum gösterim ağırlıklı). */
+export function segmentRows(projectId: string, weekStart: Date, rows: Segment[]): Prisma.GscSegmentWeekCreateManyInput[] {
+  const m = new Map<string, Prisma.GscSegmentWeekCreateManyInput>();
+  for (const r of rows) {
+    const device = r.device.toUpperCase();
+    const country = r.country.toLowerCase();
+    const k = `${r.kind}|${r.key}|${device}|${country}`;
+    const prev = m.get(k);
+    if (prev) {
+      const imp = prev.impressions + r.impressions;
+      prev.position = imp ? (prev.position * prev.impressions + r.position * r.impressions) / imp : prev.position;
+      prev.clicks += r.clicks;
+      prev.impressions = imp;
+    } else m.set(k, { projectId, weekStart, kind: r.kind, key: r.key, device, country, clicks: r.clicks, impressions: r.impressions, position: r.position });
+  }
+  return [...m.values()];
 }
 
 /** GA4 açılış sayfası değerini envanter yoluna yaklaştırır: sorgu ve sondaki / atılır; "(not set)" korunur. */

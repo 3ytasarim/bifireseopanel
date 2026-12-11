@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { BellRing, CalendarClock, Gauge, History, KeyRound, Plug, UserCog, Users, Wallet } from "lucide-react";
+import { Activity, BellRing, Gauge, KeyRound, Plug, UserCog, Users } from "lucide-react";
 import { PageHeader } from "@/components/ui/primitives";
 import { requireActor } from "@/lib/auth/guard";
 
@@ -8,12 +8,10 @@ export const metadata: Metadata = { title: "Ayarlar" };
 
 const ITEMS = [
   { href: "/ayarlar/entegrasyonlar", label: "Entegrasyonlar", desc: "Veri kaynaklarının bağlantı durumu, anahtarlar ve bağlantı testi.", icon: Plug, admin: true },
-  { href: "/ayarlar/zamanlayicilar", label: "Zamanlayıcılar", desc: "Otomatik işlerin takvimi, son çalışma sonucu, elle çalıştırma.", icon: CalendarClock, admin: true },
+  { href: "/api-control-center", label: "API Control Center", desc: "Kaynak durumu, aylık bütçe ve maliyet, zamanlayıcılar ve iş kuyruğu, hata ve denetim kaydı.", icon: Activity, admin: true },
   { href: "/ayarlar/uyarilar", label: "Kritik kontroller ve uyarılar", desc: "Her gün izlenen önemli sayfalar, robots.txt, site haritası, SSL; e-posta alıcıları.", icon: BellRing, admin: true },
-  { href: "/ayarlar/bakiye", label: "Bakiye ve maliyet", desc: "DataForSEO bakiyesi, harcama geçmişi, uyarı ve duraklatma eşikleri.", icon: Wallet, admin: true },
   { href: "/ayarlar/olcum", label: "Ölçüm varsayılanları", desc: "Ülke, dil, cihaz ve harita merkez noktası.", icon: Gauge, admin: true },
   { href: "/ayarlar/kullanicilar", label: "Kullanıcılar", desc: "Davet, rol, devre dışı bırakma, 2FA sıfırlama.", icon: Users, admin: true },
-  { href: "/ayarlar/kayitlar", label: "İşlem kayıtları", desc: "Giriş, ayar ve yetki değişikliklerinin denetim kaydı.", icon: History, admin: true },
   { href: "/ayarlar/hesabim", label: "Hesabım", desc: "İki adımlı doğrulama, oturumlar ve görünüm.", icon: UserCog, admin: false },
 ];
 

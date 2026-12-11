@@ -1,3 +1,4 @@
+import { verifiedConversions } from "./conversions";
 import type { Prisma, Severity } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { localProfilesBlock } from "./gbp-view";
@@ -6,6 +7,7 @@ import { pathOf } from "@/lib/site/url";
 import { STAGE_LABEL } from "./content-plan";
 import { aiWeek, backlinkWeek } from "./report-faz3";
 import { balanceLine, rankingPairs, taskSummary } from "./report-data";
+import { dataStatus, integrationErrored } from "./report-data-status";
 import { countTop, overtakes, significantMoves } from "@/lib/reports/rankings";
 import {
   addDays,
@@ -25,6 +27,7 @@ import {
   type ActionSignals,
   type RankingsBlock,
   type TypeGroup,
+  type Unavailable,
   type WeeklyReport,
 } from "@/lib/reports/weekly";
 
@@ -39,6 +42,11 @@ const SERIOUS: Severity[] = ["CRITICAL", "HIGH"];
 export async function integrationConnected(projectId: string, kind: "GSC" | "GA4" | "PAGESPEED") {
   const i = await prisma.integration.findUnique({ where: { projectId_kind: { projectId, kind } }, select: { status: true } });
   return Boolean(i && i.status !== "NOT_CONFIGURED");
+}
+
+/** Veri yokken: entegrasyon hata durumundaysa "API hatası", değilse "veri yok". */
+export async function noData(projectId: string, kind: "GSC" | "GA4" | "PAGESPEED", note: string): Promise<Unavailable> {
+  return { state: (await integrationErrored(projectId, kind)) ? "error" : "no_data", note };
 }
 
 export async function pageSums(projectId: string, gte: Date, lte: Date) {
@@ -95,7 +103,7 @@ export async function typeContribution(projectId: string, curPages: Map<string, 
 async function gscSection(projectId: string, signals: ActionSignals): Promise<WeeklyReport["gsc"]> {
   if (!(await integrationConnected(projectId, "GSC"))) return { state: "not_connected" };
   const lastRow = await prisma.gscSiteDay.findFirst({ where: { projectId, device: "ALL" }, orderBy: { date: "desc" }, select: { date: true } });
-  if (!lastRow) return { state: "no_data", note: "İlk senkron henüz tamamlanmadı." };
+  if (!lastRow) return noData(projectId, "GSC", "İlk senkron henüz tamamlanmadı.");
   const last = lastRow.date;
   const cur = { gte: addDays(last, -6), lte: last };
   const prev = { gte: addDays(last, -13), lte: addDays(last, -7) };
@@ -140,15 +148,16 @@ async function gscSection(projectId: string, signals: ActionSignals): Promise<We
 async function ga4Section(projectId: string, week: { start: Date; end: Date }): Promise<WeeklyReport["ga4"]> {
   if (!(await integrationConnected(projectId, "GA4"))) return { state: "not_connected" };
   const last = await prisma.ga4LandingDay.findFirst({ where: { projectId }, orderBy: { date: "desc" }, select: { date: true } });
-  if (!last) return { state: "no_data", note: "İlk senkron henüz tamamlanmadı." };
+  if (!last) return noData(projectId, "GA4", "İlk senkron henüz tamamlanmadı.");
   // Rapor haftası; GA4 verisi hafta sonuna yetişmediyse son 7 veri günü kullanılır (raporda tarih yazılı).
   const end = last.date < week.end ? last.date : week.end;
   const cur = { gte: addDays(end, -6), lte: end };
   const prev = { gte: addDays(end, -13), lte: addDays(end, -7) };
-  const [c, p, ev] = await Promise.all([
+  const [c, p, ev, verified] = await Promise.all([
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: cur }, _sum: { sessions: true, engagedSessions: true, keyEvents: true } }),
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: prev }, _sum: { sessions: true, keyEvents: true } }),
-    prisma.ga4EventDay.groupBy({ by: ["eventName"], where: { projectId, date: cur }, _sum: { count: true }, orderBy: { _sum: { count: "desc" } } }),
+    prisma.ga4EventDay.groupBy({ by: ["eventName"], where: { projectId, date: cur, count: { gt: 0 } }, _sum: { count: true }, orderBy: { _sum: { count: "desc" } } }),
+    verifiedConversions(projectId, cur, prev),
   ]);
   return {
     state: "ok",
@@ -159,13 +168,14 @@ async function ga4Section(projectId: string, week: { start: Date; end: Date }): 
     prevSessions: p._sum.sessions ?? 0,
     prevKeyEvents: p._sum.keyEvents ?? 0,
     events: ev.map((e) => ({ name: e.eventName, count: e._sum.count ?? 0 })),
+    verified,
   };
 }
 
 export async function psiSection(projectId: string, now: Date, signals: ActionSignals): Promise<WeeklyReport["psi"]> {
   if (!(await integrationConnected(projectId, "PAGESPEED"))) return { state: "not_connected" };
   const rows = await prisma.psiResult.findMany({ where: { projectId, error: null, measuredAt: { gte: addDays(now, -14) } }, orderBy: { measuredAt: "desc" } });
-  if (!rows.length) return { state: "no_data", note: "Son 14 günde ölçüm yok." };
+  if (!rows.length) return noData(projectId, "PAGESPEED", "Son 14 günde ölçüm yok.");
   const latest = new Map<string, (typeof rows)[number]>();
   for (const r of rows) if (!latest.has(`${r.url}|${r.strategy}`)) latest.set(`${r.url}|${r.strategy}`, r);
   const out = [...latest.values()]
@@ -207,7 +217,7 @@ export async function buildWeeklyReport(projectId: string, now = new Date()): Pr
   const signals: ActionSignals = { openAlerts: [], seriousIssues: [], lowCtr: [], striking: [], overdue: [], notIndexed: [], slowMobile: [], orphans: [] };
 
   const today = dayDate(ymd(new Date(now.getTime() + 3 * 3_600_000)));
-  const [gsc, ga4, psi, rankings, tasks, balance, backlinks, ai, local] = await Promise.all([
+  const [gsc, ga4, psi, rankings, tasks, balance, backlinks, ai, local, sources] = await Promise.all([
     gscSection(projectId, signals),
     ga4Section(projectId, week),
     psiSection(projectId, now, signals),
@@ -217,6 +227,7 @@ export async function buildWeeklyReport(projectId: string, now = new Date()): Pr
     backlinkWeek(projectId, week.to),
     aiWeek(projectId, week.to),
     localProfilesBlock(projectId, week.from, week.to),
+    dataStatus(projectId, week),
   ]);
   signals.overdueTasks = tasks.overdue.map((t) => ({ title: t.title }));
 
@@ -286,6 +297,7 @@ export async function buildWeeklyReport(projectId: string, now = new Date()): Pr
     backlinks,
     ai,
     local,
+    sources,
     actions: buildActions(signals),
     pending: PENDING_SECTIONS,
   };

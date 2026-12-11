@@ -7,6 +7,9 @@ import { renderGeneralEmail } from "@/lib/reports/general-email";
 import { lastCompletedMonth, type MonthlyReport } from "@/lib/reports/monthly";
 import { renderMonthlyEmail } from "@/lib/reports/monthly-email";
 import { renderReportPdfIsolated } from "@/lib/reports/pdf";
+import { sectionsToTables, weeklyCoreSections } from "@/lib/reports/export";
+import { generalSections } from "@/lib/reports/general";
+import { monthlySections } from "@/lib/reports/monthly";
 import { dayDate, lastCompletedWeek, type ReportAction, type WeeklyReport } from "@/lib/reports/weekly";
 import { renderWeeklyEmail } from "@/lib/reports/weekly-email";
 import { alertRecipients } from "./checks";
@@ -32,6 +35,12 @@ export const readReport = (kind: ReportKind, data: Prisma.JsonValue): StoredRepo
 export function reportFileName(r: StoredReport) {
   if (r.kind === "GENERAL") return `bifire-seo-genel-analiz-${r.data.period.start}.pdf`;
   return r.kind === "MONTHLY" ? `bifire-seo-aylik-${r.data.period.start.slice(0, 7)}.pdf` : `bifire-seo-haftalik-${r.data.period.start}_${r.data.period.end}.pdf`;
+}
+
+/** Excel/CSV için raporun tabloları (dondurulmuş veriden; her indirmede aynı). */
+export function reportTables(r: StoredReport) {
+  const sections = r.kind === "GENERAL" ? generalSections(r.data) : r.kind === "MONTHLY" ? monthlySections(r.data) : weeklyCoreSections(r.data);
+  return sectionsToTables(sections);
 }
 
 /** E-posta/panel görünümü (türüne göre). */

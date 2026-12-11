@@ -29,11 +29,11 @@ export function stageFor(current: PlanStage, pageStatus: "PUBLISHED" | "DRAFT" |
 }
 
 export async function refreshPlanStages(projectId: string) {
-  const items = await prisma.contentPlanItem.findMany({ where: { projectId }, select: { id: true, no: true, targetPath: true, stage: true, pageId: true } });
+  const items = await prisma.contentPlanItem.findMany({ where: { projectId }, select: { id: true, no: true, targetPath: true, stage: true, pageId: true, approach: true } });
   if (!items.length) return { updated: 0 };
   const pages = await prisma.page.findMany({
     where: { projectId, OR: [{ guideNo: { in: items.map((i) => i.no) } }, { path: { in: items.map((i) => i.targetPath).filter((p): p is string => Boolean(p)) } }] },
-    select: { id: true, guideNo: true, path: true, status: true, url: true },
+    select: { id: true, guideNo: true, path: true, status: true, url: true, approach: true },
   });
   const urls = pages.map((p) => p.url);
   const since = new Date(Date.now() - 28 * 86_400_000);
@@ -54,6 +54,11 @@ export async function refreshPlanStages(projectId: string) {
     const signals: StageSignals = page ? { indexed: indexedBy.get(page.url) ?? null, traffic: gscAny ? (impBy.get(page.url) ?? 0) > 0 : null } : { indexed: null, traffic: null };
     const stage = stageFor(it.stage, page?.status ?? null, signals);
     const pageId = page?.id ?? null;
+    // Takvimde etiketlenen yaklaşım, sayfanın kendi etiketi yoksa sayfaya geçer (elle verilen etiket ezilmez).
+    if (page && it.approach && !page.approach) {
+      await prisma.page.update({ where: { id: page.id }, data: { approach: it.approach } });
+      page.approach = it.approach;
+    }
     if (stage !== it.stage || pageId !== it.pageId) {
       await prisma.contentPlanItem.update({ where: { id: it.id }, data: { stage, pageId, ...(stage !== it.stage ? { stageChangedAt: now } : {}) } });
       updated++;
@@ -71,7 +76,7 @@ export async function importPlanRows(projectId: string, rows: PlanRow[]) {
   let created = 0;
   let updatedCount = 0;
   for (const r of rows) {
-    const data = { title: r.title, targetKeyword: r.targetKeyword, targetPath: r.targetPath?.startsWith("no:") ? null : r.targetPath, category: r.category, plannedDate: r.plannedDate, notes: r.notes };
+    const data = { approach: r.approach, title: r.title, targetKeyword: r.targetKeyword, targetPath: r.targetPath?.startsWith("no:") ? null : r.targetPath, category: r.category, plannedDate: r.plannedDate, notes: r.notes };
     const existing = await prisma.contentPlanItem.findUnique({ where: { projectId_no: { projectId, no: r.no } }, select: { id: true } });
     const item = existing
       ? await prisma.contentPlanItem.update({ where: { id: existing.id }, data })

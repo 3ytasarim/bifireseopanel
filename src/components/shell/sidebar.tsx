@@ -8,7 +8,7 @@ import { LogOut, Menu, X } from "lucide-react";
 import { cn } from "@/components/ui/primitives";
 import { NAV, isActive } from "./nav";
 
-export function Sidebar({ user, logoutAction }: { user: { name: string; roleLabel: string }; logoutAction: () => Promise<void> }) {
+export function Sidebar({ user, logoutAction }: { user: { name: string; roleLabel: string; isAdmin: boolean }; logoutAction: () => Promise<void> }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
@@ -51,7 +51,7 @@ export function Sidebar({ user, logoutAction }: { user: { name: string; roleLabe
 
         <nav aria-label="Ana menü" className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="flex flex-col gap-0.5">
-            {NAV.map((item) => {
+            {NAV.filter((item) => !item.adminOnly || user.isAdmin).map((item) => {
               const active = isActive(pathname, item.href);
               const Icon = item.icon;
               return (

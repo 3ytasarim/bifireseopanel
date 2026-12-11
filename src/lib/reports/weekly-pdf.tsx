@@ -1,6 +1,7 @@
+import { conversionKpi } from "./conversion";
 import path from "node:path";
 import { Document, Font, Page, renderToBuffer, StyleSheet, Text, View } from "@react-pdf/renderer";
-import { change, ctrChange, FIELD_TEXT, fmtDay, fmtInt, fmtPct, fmtPos, fmtRange, fmtStamp, positionChange, SEVERITY_TEXT, signed, STRATEGY_TEXT } from "./format";
+import { change, ctrChange, FIELD_TEXT, fmtDay, fmtInt, fmtPct, fmtPos, fmtRange, fmtStamp, positionChange, SEVERITY_TEXT, signed, STRATEGY_TEXT, unavailableText } from "./format";
 import type { Mover, WeeklyReport } from "./weekly";
 import { SectionsPdf } from "./doc-pdf";
 import { weeklyExtraSections } from "./weekly-sections";
@@ -196,7 +197,7 @@ export function WeeklyReportPdf({ r }: { r: WeeklyReport }) {
             />
           </View>
         ) : (
-          <Unavailable text={g.state === "not_connected" ? "Search Console henüz bağlanmadı." : `Search Console verisi yok. ${g.note ?? ""}`} />
+          <Unavailable text={unavailableText(g, "Search Console")} />
         )}
 
         <Text style={s.h2}>Organik ziyaret ve dönüşüm (GA4)</Text>
@@ -205,12 +206,13 @@ export function WeeklyReportPdf({ r }: { r: WeeklyReport }) {
             <Text style={s.note}>{fmtRange(a.range)} · Çerez onayı vermeyen ziyaretçiler GA4&apos;e düşmez; trafikte ana kaynak Search Console&apos;dur.</Text>
             <View style={s.kpis}>
               <Kpi label="Organik oturum" value={fmtInt(a.sessions)} delta={change(a.sessions, a.prevSessions)} sub={`etkileşimli ${fmtInt(a.engaged)}`} />
-              <Kpi label="Dönüşüm" value={fmtInt(a.keyEvents)} delta={change(a.keyEvents, a.prevKeyEvents)} sub="önceki 7 güne göre" />
+              <Kpi label={conversionKpi(a).label} value={fmtInt(conversionKpi(a).value)} delta={change(conversionKpi(a).value, conversionKpi(a).prev)} sub="önceki 7 güne göre" />
             </View>
+            {conversionKpi(a).note ? <Text style={s.note}>{conversionKpi(a).note}</Text> : null}
             <Text style={{ marginTop: 4 }}>{a.events.length ? a.events.map((e) => `${e.name}: ${fmtInt(e.count)}`).join(" · ") : "GA4'te temel etkinlik (dönüşüm) olarak işaretli olay yok."}</Text>
           </View>
         ) : (
-          <Unavailable text={a.state === "not_connected" ? "GA4 henüz bağlanmadı." : `GA4 verisi yok. ${a.note ?? ""}`} />
+          <Unavailable text={unavailableText(a, "GA4")} />
         )}
 
         {r.index ? (
@@ -275,7 +277,7 @@ export function WeeklyReportPdf({ r }: { r: WeeklyReport }) {
             />
           </View>
         ) : (
-          <Unavailable text={r.psi.state === "not_connected" ? "PageSpeed API anahtarı henüz girilmedi." : `Ölçüm yok. ${r.psi.note ?? ""}`} />
+          <Unavailable text={unavailableText(r.psi, "PageSpeed", "PageSpeed API anahtarı henüz girilmedi.", "Ölçüm yok.")} />
         )}
 
         <SectionsPdf sections={weeklyExtraSections(r)} />

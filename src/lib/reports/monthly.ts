@@ -1,8 +1,11 @@
+import { conversionKpi, type VerifiedConversions } from "./conversion";
 import type { DocSection, Cell } from "./doc";
 import { localProfilesSection, type LocalProfiles } from "./faz4-sections";
 import { leadsSection, type LeadsBlock } from "./crm-sections";
+import { dataStatusSection, type SourceStatus } from "./data-status";
+import { guideSection, issueResolutionSection, pageGroupsSection, type GuideBlock, type IssueResolution, type PageGroups } from "./monthly-extra";
 import { aiMonthSection, backlinkMonthsSection, type AiMonth, type BacklinkMonths } from "./faz3-sections";
-import { change, ctrChange, fmtDay, fmtInt, fmtPct, fmtPos, positionChange, signed } from "./format";
+import { change, ctrChange, fmtDay, fmtInt, fmtPct, fmtPos, positionChange, signed, unavailableText } from "./format";
 import { posText, type Overtake } from "./rankings";
 import { balanceSection, overtakesTable, present, tasksSection } from "./sections";
 import type { BalanceLine, DayRange, ReportAction, Totals, TaskSummary, TypeRow, Unavailable } from "./weekly";
@@ -11,7 +14,7 @@ import type { BalanceLine, DayRange, ReportAction, Totals, TaskSummary, TypeRow,
  * Aylık rapor: veri tipi, dönem ve bölüm tarifi (saf modül). Rapor üretildiği anda JSON olarak dondurulur;
  * yapı değişirse `version` artırılır, eski raporlar eski düzenle açılır (alanlar yalnız eklenir).
  */
-export const MONTHLY_REPORT_VERSION = 4;
+export const MONTHLY_REPORT_VERSION = 5;
 const TZ_OFFSET_MS = 3 * 3_600_000; // İstanbul sabit UTC+3
 
 export type MonthRow = { month: string; range: DayRange; totals: Totals; days: number; daysInMonth: number };
@@ -30,6 +33,9 @@ export type MonthlyRankings =
       top10: number;
       prevTop3: number;
       prevTop10: number;
+      /** v5+: ilk 50 bandı. */
+      top50?: number;
+      prevTop50?: number;
       up: Mover[];
       down: Mover[];
       competitors: { name: string; top3: number; top10: number; ahead: number }[];
@@ -46,7 +52,7 @@ export type MonthlyReport = {
   generatedAt: string;
   /** Son üç ay, eskiden yeniye; sonuncusu rapor ayı. */
   gsc: { state: "ok"; months: MonthRow[]; byType: TypeRow[] } | Unavailable;
-  ga4: { state: "ok"; range: DayRange; sessions: number; prevSessions: number; keyEvents: number; prevKeyEvents: number } | Unavailable;
+  ga4: { state: "ok"; range: DayRange; sessions: number; prevSessions: number; keyEvents: number; prevKeyEvents: number; verified?: VerifiedConversions } | Unavailable;
   content: {
     /** Planlanan tarihi bu ayda olan takvim yazıları ve bugünkü aşamaları. */
     planned: number;
@@ -68,6 +74,14 @@ export type MonthlyReport = {
   local?: LocalProfiles;
   /** v4+: CRM talepleri ve sayfa türüne göre dönüşüm (Faz 4; yalnız sayılar). */
   leads?: LeadsBlock;
+  /** v5+: en çok tıklanan kategori ve ürün sayfaları (Faz 5). */
+  pageGroups?: PageGroups;
+  /** v5+: rehber katkısı (Faz 5). */
+  guides?: GuideBlock;
+  /** v5+: teknik sorun çözülme oranı (Faz 5). */
+  issues?: IssueResolution;
+  /** v5+: veri kaynaklarının durumu (Faz 5). */
+  sources?: SourceStatus[];
   pending: { title: string; phase: string }[];
 };
 
@@ -113,7 +127,7 @@ const cnt = (cur: number, prev: number) => {
 function gscSection(r: MonthlyReport): DocSection[] {
   const title = "Google arama performansı";
   if (r.gsc.state !== "ok")
-    return [{ title, blocks: [{ kind: "box", text: r.gsc.state === "not_connected" ? "Search Console henüz bağlanmadı." : `Search Console verisi yok. ${r.gsc.note ?? ""}`.trim() }] }];
+    return [{ title, blocks: [{ kind: "box", text: unavailableText(r.gsc, "Search Console") }] }];
   const ms = r.gsc.months;
   const cur = ms[ms.length - 1];
   const prev = ms[ms.length - 2];
@@ -230,6 +244,7 @@ function rankingSections(r: MonthlyReport): DocSection[] {
           items: [
             { label: "İlk 3", value: fmtInt(k.top3), delta: k.compared ? cnt(k.top3, k.prevTop3) : undefined, sub: `${fmtInt(k.measured)} kelime ölçüldü` },
             { label: "İlk 10", value: fmtInt(k.top10), delta: k.compared ? cnt(k.top10, k.prevTop10) : undefined, sub: k.compared ? "önceki ay sonuna göre" : "önceki ay ölçümü yok" },
+            ...(k.top50 === undefined ? [] : [{ label: "İlk 50", value: fmtInt(k.top50), delta: k.compared ? cnt(k.top50, k.prevTop50 ?? 0) : undefined, sub: "ilk 10'un dışındaki fırsat bandı dahil" }]),
           ],
         },
         moversTable("En çok yükselen 5 kelime", k.up, "up"),
@@ -263,8 +278,9 @@ function rankingSections(r: MonthlyReport): DocSection[] {
 
 function ga4Section(r: MonthlyReport): DocSection {
   const title = "Organik ziyaret ve dönüşüm (GA4)";
-  if (r.ga4.state !== "ok") return { title, blocks: [{ kind: "box", text: r.ga4.state === "not_connected" ? "GA4 henüz bağlanmadı." : `GA4 verisi yok. ${r.ga4.note ?? ""}`.trim() }] };
+  if (r.ga4.state !== "ok") return { title, blocks: [{ kind: "box", text: unavailableText(r.ga4, "GA4") }] };
   const g = r.ga4;
+  const conv = conversionKpi(g);
   return {
     title,
     note: `${fmtDay(g.range.start)} – ${fmtDay(g.range.end)} · organik arama trafiği, önceki ayla karşılaştırma.`,
@@ -273,7 +289,7 @@ function ga4Section(r: MonthlyReport): DocSection {
         kind: "kpis",
         items: [
           { label: "Oturum", value: fmtInt(g.sessions), delta: change(g.sessions, g.prevSessions), sub: "önceki ay" },
-          { label: "Dönüşüm", value: fmtInt(g.keyEvents), delta: change(g.keyEvents, g.prevKeyEvents), sub: "önceki ay" },
+          { label: conv.label, value: fmtInt(conv.value), delta: change(conv.value, conv.prev), sub: conv.note ? `önceki ay · ${conv.note}` : "önceki ay" },
         ],
       },
     ],
@@ -287,6 +303,9 @@ export function monthlySections(r: MonthlyReport): DocSection[] {
     ...gscSection(r),
     contentSection(r),
     ...rankingSections(r),
+    pageGroupsSection(r.pageGroups),
+    guideSection(r.guides),
+    issueResolutionSection(r.issues),
     backlinkMonthsSection(r.backlinks),
     aiMonthSection(r.ai),
     localProfilesSection(r.local, "Bu ay"),
@@ -294,6 +313,7 @@ export function monthlySections(r: MonthlyReport): DocSection[] {
     ga4Section(r),
     tasksSection(r.tasks, "Bu ay"),
     balanceSection(r.balance, "Bu ay"),
+    dataStatusSection(r.sources),
     r.pending.length ? { title: "Sonraki fazlarda eklenecek", blocks: r.pending.map((p) => ({ kind: "text" as const, text: `${p.title} — ${p.phase}`, muted: true })) } : null,
   ]);
 }

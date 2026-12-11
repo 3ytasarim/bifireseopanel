@@ -3,7 +3,7 @@ import { cn } from "@/components/ui/primitives";
 
 const TABS = [
   { key: "envanter", label: "Envanter", href: "/sayfalar" },
-  { key: "takvim", label: "İçerik takvimi", href: "/sayfalar/takvim" },
+  { key: "takvim", label: "İçerik takvimi →", href: "/icerik/takvim" },
 ] as const;
 
 export function SectionTabs({ active }: { active: (typeof TABS)[number]["key"] }) {

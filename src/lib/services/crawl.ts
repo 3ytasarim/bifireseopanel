@@ -31,6 +31,8 @@ export type Fetched = MeasuredPage & {
   contentType: string | null;
   h1: string | null;
   wordCount: number;
+  textHash: string | null;
+  simhash: string | null;
   anchors: Map<string, string | null>;
 };
 
@@ -54,6 +56,8 @@ export async function fetchOne(url: string, fetchImpl: typeof fetch = fetch): Pr
     contentType: null,
     h1: null,
     wordCount: 0,
+    textHash: null,
+    simhash: null,
     anchors: new Map(),
   };
   let current = url;
@@ -95,6 +99,8 @@ export async function fetchOne(url: string, fetchImpl: typeof fetch = fetch): Pr
           h1Count: x.h1Count,
           h1: x.h1,
           wordCount: x.wordCount,
+          textHash: x.textHash,
+          simhash: x.simhash,
           imagesMissingAlt: x.imagesMissingAlt,
           links: x.internalLinks.map((l) => l.url),
           anchors: new Map(x.internalLinks.map((l) => [l.url, l.anchor])),
@@ -197,6 +203,8 @@ export async function runCrawl(projectId: string, opts: CrawlOptions = {}): Prom
       h1Count: m.h1Count,
       h1: m.h1,
       wordCount: m.wordCount,
+      textHash: m.textHash,
+      simhash: m.simhash,
       imagesMissingAlt: m.imagesMissingAlt,
       outLinks: m.links.length,
       inLinks: 0,

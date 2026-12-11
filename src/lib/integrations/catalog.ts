@@ -46,30 +46,6 @@ export const INTEGRATIONS: IntegrationDef[] = [
     testable: true,
   },
   {
-    kind: "CRM",
-    label: "Bifire CRM",
-    provider: "Bifire CRM",
-    description: "Hangi sayfadan kaç talep geldiğini CRM'in imzalı, salt okunur özet ucundan okur. Yalnız sayılar gelir: gün × kaynak (site formu, WhatsApp, Instagram, telefon…) × form türü × sayfa. Ad, telefon, e-posta, mesaj, teklif ve tutar panele hiç gelmez. Her gün 07:50'de son 35 gün yenilenir.",
-    phase: "4",
-    paid: false,
-    method: "secret",
-    fields: [
-      { name: "baseUrl", label: "CRM adresi", type: "text", help: "CRM'in kök adresi, ör. https://crm.bifiresomine.com (https zorunlu)." },
-      { name: "hmacSecret", label: "Paylaşılan sır", type: "password", help: "CRM'deki SEO_SUMMARY_SECRET ile aynı değer (en az 32 karakter). Aşağıdaki \"Yeni sır üret\" ile oluşturabilirsiniz." },
-    ],
-    testable: true,
-    verifyOnSave: true,
-    setup: {
-      links: [],
-      steps: [
-        "Aşağıdaki \"Yeni sır üret\" düğmesiyle bir sır oluşturun (bir kez gösterilir, kopyalayın).",
-        "CRM sunucusundaki .env dosyasına SEO_SUMMARY_SECRET=<sır> ve SEO_SUMMARY_ENABLED=true yazın, CRM'i yeniden başlatın (pm2 restart --update-env). CRM'in bu özelliği içeren sürümü canlıda olmalı.",
-        "CRM adresini yukarıdaki alana yazıp Kaydet'e basın. Panel bağlantıyı hemen dener; başarılıysa ilk veri çekimi sıraya alınır.",
-        "Talepler Genel Bakış, Sayfalar ve aylık raporda görünür. Uç kapalıyken ya da CRM'e ulaşılamazken hiçbir şey bozulmaz; yalnız talep sütunları boş kalır.",
-      ],
-    },
-  },
-  {
     kind: "GSC",
     label: "Google Search Console",
     provider: "Google",

@@ -2,6 +2,7 @@ import "server-only";
 import type { SerpDevice, SerpType } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { rankBand, rankDelta, type RankBand } from "@/lib/serp/core";
+import { MAIN_LOCATION } from "@/lib/serp/locations";
 
 /**
  * Sıralama ekranlarının okuma sorguları. Her kelime × tür × cihaz için son iki başarılı ölçüm karşılaştırılır.
@@ -40,19 +41,19 @@ export type MatrixRow = {
 
 type LatestTask = { id: string; keywordId: string; type: SerpType; device: SerpDevice; rn: bigint; collectedAt: Date };
 
-/** Kelime başına son iki başarılı görev (tür × cihaz). */
-async function latestTasks(projectId: string, keywordIds: string[]) {
+/** Kelime başına son iki başarılı görev (tür × cihaz), tek konumda ("" = ana konum). */
+async function latestTasks(projectId: string, keywordIds: string[], location: string = MAIN_LOCATION) {
   if (!keywordIds.length) return [];
   return prisma.$queryRaw<LatestTask[]>`
     SELECT id, "keywordId", type, device, rn, "collectedAt" FROM (
       SELECT st.id::text AS id, st."keywordId"::text AS "keywordId", st.type, st.device, st."collectedAt",
         row_number() OVER (PARTITION BY st."keywordId", st.type, st.device ORDER BY st."collectedAt" DESC) AS rn
       FROM serp_tasks st JOIN keywords k ON k.id = st."keywordId"
-      WHERE k."projectId" = ${projectId}::uuid AND st.status = 'DONE' AND st."keywordId" = ANY(${keywordIds}::uuid[])
+      WHERE k."projectId" = ${projectId}::uuid AND st.status = 'DONE' AND st.location = ${location} AND st."keywordId" = ANY(${keywordIds}::uuid[])
     ) t WHERE rn <= 2`;
 }
 
-export type MatrixFilter = { group?: string | null; band?: RankBand | null; q?: string | null; includePassive?: boolean };
+export type MatrixFilter = { group?: string | null; band?: RankBand | null; q?: string | null; includePassive?: boolean; location?: string };
 
 export async function rankMatrix(projectId: string, f: MatrixFilter = {}) {
   const keywords = await prisma.keyword.findMany({
@@ -68,6 +69,7 @@ export async function rankMatrix(projectId: string, f: MatrixFilter = {}) {
   const tasks = await latestTasks(
     projectId,
     keywords.map((k) => k.id),
+    f.location ?? MAIN_LOCATION,
   );
   const obs = tasks.length
     ? await prisma.rankObservation.findMany({
@@ -186,7 +188,7 @@ export async function competitorComparison(projectId: string, type: SerpType = "
  */
 export async function competitorSuggestions(projectId: string, siteDomain: string, take = 10) {
   const since = new Date(Date.now() - 21 * 86_400_000);
-  const snaps = await prisma.serpSnapshot.findMany({ where: { projectId, type: "ORGANIC", measuredAt: { gte: since } }, select: { items: true, keywordId: true } });
+  const snaps = await prisma.serpSnapshot.findMany({ where: { projectId, type: "ORGANIC", location: MAIN_LOCATION, measuredAt: { gte: since } }, select: { items: true, keywordId: true } });
   const existing = new Set((await prisma.competitor.findMany({ where: { projectId }, select: { domain: true } })).map((c) => c.domain));
   const counts = new Map<string, Set<string>>();
   for (const s of snaps) {
@@ -233,4 +235,71 @@ export async function mapsRanking(projectId: string) {
       };
     })
     .filter((r): r is NonNullable<typeof r> => r !== null);
+}
+
+/**
+ * Kelime × takip edilen rakip tablosu: seçilen tür/cihaz/konumda son ölçümde her konunun sırası ve önceki ölçüme göre
+ * değişim. Rakip sonuçta yoksa hücre boş (ilk 100 dışında ya da ölçülmedi).
+ */
+export async function competitorRankTable(projectId: string, slot: SlotKey = "ORGANIC:MOBILE", location: string = MAIN_LOCATION) {
+  const s = SLOTS.find((x) => x.key === slot) ?? SLOTS[0];
+  const [keywords, competitors] = await Promise.all([
+    prisma.keyword.findMany({ where: { projectId, active: true }, select: { id: true, text: true, group: { select: { name: true } } }, orderBy: [{ group: { name: "asc" } }, { normalized: "asc" }] }),
+    prisma.competitor.findMany({ where: { projectId, active: true }, select: { id: true, name: true, domain: true }, orderBy: { name: "asc" } }),
+  ]);
+  const tasks = (await latestTasks(projectId, keywords.map((k) => k.id), location)).filter((t) => t.type === s.type && t.device === s.device);
+  const obs = tasks.length
+    ? await prisma.rankObservation.findMany({ where: { taskId: { in: tasks.map((t) => t.id) } }, select: { taskId: true, competitorId: true, position: true } })
+    : [];
+  const pos = (taskId: string | undefined, cid: string | null) => {
+    if (!taskId) return null;
+    const ps = obs.filter((o) => o.taskId === taskId && o.competitorId === cid && o.position != null).map((o) => o.position!);
+    return ps.length ? Math.min(...ps) : null;
+  };
+  const rows = keywords
+    .map((k) => {
+      const cur = tasks.find((t) => t.keywordId === k.id && Number(t.rn) === 1);
+      if (!cur) return null;
+      const prev = tasks.find((t) => t.keywordId === k.id && Number(t.rn) === 2);
+      const cell = (cid: string | null) => {
+        const p = pos(cur.id, cid);
+        return { position: p, delta: prev ? rankDelta(pos(prev.id, cid), p) : null };
+      };
+      const self = cell(null);
+      const comps = Object.fromEntries(competitors.map((c) => [c.id, cell(c.id)]));
+      const all = [self.position, ...Object.values(comps).map((c) => c.position)].filter((p): p is number => p != null);
+      return { id: k.id, text: k.text, group: k.group?.name ?? null, measuredAt: cur.collectedAt, self, comps, best: all.length ? Math.min(...all) : null };
+    })
+    .filter((r): r is NonNullable<typeof r> => r !== null);
+  return { slot: s, competitors, rows };
+}
+
+/** Tek kelime: son ölçümde her takip edilen rakibin her slottaki sırası (ana konum). */
+export async function keywordCompetitorRanks(projectId: string, keywordId: string) {
+  const [tasks, competitors] = await Promise.all([latestTasks(projectId, [keywordId]), prisma.competitor.findMany({ where: { projectId, active: true }, select: { id: true, name: true, domain: true }, orderBy: { name: "asc" } })]);
+  const obs = tasks.length ? await prisma.rankObservation.findMany({ where: { taskId: { in: tasks.map((t) => t.id) } }, select: { taskId: true, competitorId: true, position: true, url: true } }) : [];
+  const find = (taskId: string | undefined, cid: string | null) => (taskId ? obs.find((o) => o.taskId === taskId && o.competitorId === cid && o.position != null) : undefined);
+  const subjects = [{ id: null as string | null, name: "Bifire", domain: null as string | null }, ...competitors];
+  return subjects.map((c) => ({
+    ...c,
+    cells: Object.fromEntries(
+      SLOTS.map((s) => {
+        const cur = tasks.find((t) => t.type === s.type && t.device === s.device && Number(t.rn) === 1);
+        const prev = tasks.find((t) => t.type === s.type && t.device === s.device && Number(t.rn) === 2);
+        const o = find(cur?.id, c.id);
+        const p = find(prev?.id, c.id);
+        return [s.key, cur ? { position: o?.position ?? null, url: o?.url ?? null, delta: prev ? rankDelta(p?.position, o?.position) : null } : null];
+      }),
+    ) as Record<SlotKey, { position: number | null; url: string | null; delta: ReturnType<typeof rankDelta> | null } | null>,
+  }));
+}
+
+/** Tek kelime: her konumda (ana + ek) Bifire'ın son sırası. */
+export async function keywordByLocation(keywordId: string) {
+  const rows = await prisma.$queryRaw<{ location: string; type: SerpType; device: SerpDevice; position: number | null; collectedAt: Date }[]>`
+    SELECT DISTINCT ON (st.location, st.type, st.device) st.location, st.type, st.device, ro.position, st."collectedAt"
+    FROM serp_tasks st LEFT JOIN rank_observations ro ON ro."taskId" = st.id AND ro."competitorId" IS NULL
+    WHERE st."keywordId" = ${keywordId}::uuid AND st.status = 'DONE'
+    ORDER BY st.location, st.type, st.device, st."collectedAt" DESC`;
+  return rows;
 }

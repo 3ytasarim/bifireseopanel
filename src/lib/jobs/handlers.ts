@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { collectReviews, runWeeklyGbp } from "@/lib/services/gbp";
 import { checkDataForSeoAccount } from "@/lib/services/dataforseo-account";
-import { runChecks } from "@/lib/services/checks";
+import { notifyAlerts, runChecks } from "@/lib/services/checks";
 import { GoogleNotConfigured, inspectBatch, runPagespeedBatch, syncAnalytics, syncSearchConsole } from "@/lib/services/google";
 import { CrawlBusy, runCrawl } from "@/lib/services/crawl";
 import { verifyTasksFromSources } from "@/lib/services/tasks";
@@ -14,9 +14,12 @@ import { blRunIdFrom, runGap, runScheduledBacklinks, runWeekly } from "@/lib/ser
 import { runScheduledMonthly, runScheduledWeekly } from "@/lib/services/reports";
 import { analysisIdFrom, failGeneral, runGeneral } from "@/lib/services/general";
 import { BingNotConfigured, syncBing } from "@/lib/services/bing";
-import { CrmNotConfigured, syncCrm } from "@/lib/services/crm";
+import { syncBudgetAlerts } from "@/lib/services/budget";
+import { runExternalChecks } from "@/lib/services/external";
 import { pilotIdFrom, runPilot } from "@/lib/services/mentions-pilot";
 import { labsRunIdFrom, runLabs, runScheduledLabs } from "@/lib/services/labs";
+import { analysisRunIdFrom, runAnalysis, runScheduledMentions } from "@/lib/services/analysis-runs";
+import { EndpointDisabled } from "@/lib/services/dataforseo-client";
 import { DataForSeoNotConfigured, RunRefused, collectRun, runIdFrom, runLive, runScheduledSerp, scheduleCollect } from "@/lib/services/serp";
 
 import type { ClaimedJob } from "./queue";
@@ -108,18 +111,6 @@ export const handlers: Record<string, JobHandler> = {
         return await runPilot(pilotId, job.id);
       } catch (e) {
         if (e instanceof DataForSeoNotConfigured) throw new SkipJob(e.message);
-        throw e;
-      }
-    },
-  },
-  "crm.summary": {
-    label: "CRM talep özeti",
-    paid: false,
-    run: async (job) => {
-      try {
-        return await syncCrm(requireProject(job));
-      } catch (e) {
-        if (e instanceof CrmNotConfigured) throw new SkipJob(e.message);
         throw e;
       }
     },
@@ -244,6 +235,16 @@ export const handlers: Record<string, JobHandler> = {
       }
     },
   },
+  "content.external": {
+    label: "Dış yayın bağlantı kontrolü",
+    paid: false,
+    run: async (job) => {
+      const projectId = requireProject(job);
+      const r = await runExternalChecks(projectId, job.id);
+      await notifyAlerts(projectId);
+      return r;
+    },
+  },
   "backlinks.weekly": {
     label: "Backlink verisi (DataForSEO)",
     paid: true,
@@ -283,6 +284,27 @@ export const handlers: Record<string, JobHandler> = {
       }
     },
   },
+  "analysis.run": {
+    label: "Tek istekli analiz (Labs rakip / Content Analysis)",
+    paid: true,
+    run: async (job) => {
+      const runId = analysisRunIdFrom(job.payload);
+      if (!runId) throw new SkipJob("İş yükünde runId yok.");
+      return runAnalysis(runId, job.id);
+    },
+  },
+  "content.mentions": {
+    label: "Web'de marka anılmaları (aylık, Content Analysis)",
+    paid: true,
+    run: async (job) => {
+      try {
+        return await runScheduledMentions(requireProject(job), job.id);
+      } catch (e) {
+        if (e instanceof DataForSeoNotConfigured || e instanceof RunRefused || e instanceof EndpointDisabled) throw new SkipJob(e.message);
+        throw e;
+      }
+    },
+  },
   "gbp.weekly": {
     label: "İşletme profilleri ve yorumlar (DataForSEO)",
     paid: true,
@@ -311,10 +333,14 @@ export const handlers: Record<string, JobHandler> = {
     label: "DataForSEO bakiye kontrolü",
     paid: false, // user_data ucu ücretsiz
     run: async (job) => {
-      const r = await checkDataForSeoAccount(requireProject(job), job.id);
+      const projectId = requireProject(job);
+      // Bütçe eşikleri bakiye okunamasa da kontrol edilir (harcama panelin kendi kaydından gelir).
+      const budget = await syncBudgetAlerts(projectId);
+      if (budget.opened) await notifyAlerts(projectId);
+      const r = await checkDataForSeoAccount(projectId, job.id);
       if (!r.ok && r.notConfigured) throw new SkipJob(r.error);
       if (!r.ok) throw new Error(r.error);
-      return { balanceUsd: r.balanceUsd };
+      return { balanceUsd: r.balanceUsd, budgetAlerts: budget };
     },
   },
   "maintenance.cleanup": {

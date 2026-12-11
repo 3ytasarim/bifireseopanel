@@ -1,10 +1,7 @@
 import "server-only";
 import type { AiPlatform, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
-import { getSecret } from "@/lib/secrets";
 import { getSetting } from "@/lib/settings";
-import { secretKey } from "@/lib/integrations/catalog";
 import { enqueue } from "@/lib/jobs/queue";
 import { paidAllowed } from "@/lib/balance";
 import { latestBalance } from "@/lib/services/dataforseo-account";
@@ -15,7 +12,9 @@ import { normalizeDomain } from "@/lib/serp/core";
 import { analyzeMentions, mentionRows, type Subject } from "@/lib/ai/mentions";
 import { capRemaining, callEstimate, estimateRun, lostPrompts, MANUAL_MAX_CALLS, modelFor, PLATFORM_LABEL, recoveredPrompts, round6, type AnswerLite } from "@/lib/ai/core";
 import { AI_ALERT_PREFIX } from "./checks";
-import { DataForSeoNotConfigured, RunRefused } from "./serp";
+import { RunRefused } from "./serp";
+import { reserveBudget, withReservation } from "./budget";
+import { EndpointDisabled, dataForSeoClient } from "./dataforseo-client";
 
 /**
  * AI görünürlüğü testi (DataForSEO LLM Responses, canlı). next/* içe aktarmaz: worker ve web ortak kullanır.
@@ -40,10 +39,7 @@ export type AiDeps = { client?: AiClient };
 
 async function client(projectId: string, deps?: AiDeps): Promise<AiClient> {
   if (deps?.client) return deps.client;
-  const [login, password] = await Promise.all([getSecret(projectId, secretKey("DATAFORSEO", "login")), getSecret(projectId, secretKey("DATAFORSEO", "password"))]);
-  if (!login || !password) throw new DataForSeoNotConfigured();
-  const e = env();
-  return { creds: { login, password }, opts: { baseUrl: e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined } };
+  return dataForSeoClient(projectId, { needs: ["ai_optimization.llm_responses"] });
 }
 
 /** İstanbul takvimine göre bu ayın başı (UTC anı). */
@@ -126,7 +122,15 @@ export async function startAiRun(projectId: string, input: { trigger: "SCHEDULED
   await closeStaleAiRuns(projectId);
   if (await prisma.aiRun.findFirst({ where: { projectId, status: "RUNNING" }, select: { id: true } })) throw new RunRefused("Süren bir AI testi var. Bitince yeniden deneyin.");
 
-  return prisma.aiRun.create({
+  const resv = await reserveBudget(projectId, {
+    family: "ai_optimization",
+    label: `AI görünürlüğü (${prompts.length} soru × ${platforms.length} model)`,
+    estimatedUsd,
+    trigger: input.trigger,
+    createdById: input.createdById,
+    query: { kind: "llm_responses", inputs: { prompts: prompts.map((p) => p.id), platforms, models: platforms.map((pl) => modelFor(settings, pl)) } },
+  });
+  return withReservation(resv, "ai", () => prisma.aiRun.create({
     data: {
       projectId,
       jobId: input.jobId ?? null,
@@ -138,7 +142,7 @@ export async function startAiRun(projectId: string, input: { trigger: "SCHEDULED
         create: prompts.flatMap((p) => platforms.map((platform) => ({ projectId, promptId: p.id, platform, modelName: modelFor(settings, platform), promptText: p.text }))),
       },
     },
-  });
+  }));
 }
 
 /** Yanıtta aranacak siteler: Bifire (marka yazımları + proje adı) ve aktif rakipler (görünen ad). */
@@ -196,9 +200,9 @@ async function askOne(
     ]);
   } catch (e) {
     const cost = e instanceof LlmTaskError ? round6(e.costUsd) : 0;
-    const message = e instanceof DataForSeoError ? e.message : "Beklenmeyen hata.";
-    if (!(e instanceof DataForSeoError)) console.error("[ai] soru", e instanceof Error ? e.message : e);
-    await logUsage(ctx.projectId, ctx.jobId, platform, cost, false);
+    const message = e instanceof DataForSeoError || e instanceof EndpointDisabled ? e.message : "Beklenmeyen hata.";
+    if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) console.error("[ai] soru", e instanceof Error ? e.message : e);
+    if (!(e instanceof EndpointDisabled)) await logUsage(ctx.projectId, ctx.jobId, platform, cost, false);
     await prisma.$transaction([
       prisma.aiAnswer.update({ where: { id: a.id }, data: { status: "FAILED", error: `${PLATFORM_LABEL[platform]}: ${message}`.slice(0, 300), costUsd: cost } }),
       prisma.aiRun.update({ where: { id: ctx.runId }, data: { failedCount: { increment: 1 }, actualUsd: { increment: cost } } }),

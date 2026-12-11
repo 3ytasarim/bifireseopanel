@@ -11,7 +11,10 @@
  *   plan tarihi    — 15.01.2027 / 2027-01-15
  *   iç bağlantılar — verilecek bağlantılar, "|" ile ayrılmış: yol (/somine-modelleri/x) veya rehber no (056)
  *   not            — serbest not
+ *   yaklaşım       — tüketici yaklaşımı: 1–5, kod (TRUST…) ya da adın başı (Fiyat, Güvenlik…)
  */
+import type { ConsumerApproach } from "@prisma/client";
+import { parseApproach } from "@/lib/content/core";
 
 export type PlanRow = {
   no: number;
@@ -21,6 +24,7 @@ export type PlanRow = {
   category: string | null;
   plannedDate: Date | null;
   notes: string | null;
+  approach: ConsumerApproach | null;
   links: string[];
 };
 
@@ -60,6 +64,8 @@ const HEADERS: Record<string, keyof Omit<PlanRow, "links"> | "links"> = {
   baglantilar: "links",
   not: "notes",
   notlar: "notes",
+  yaklasim: "approach",
+  "tuketici yaklasimi": "approach",
 };
 
 /** RFC 4180 tarzı ayrıştırma: tırnaklı alanlar, alan içinde satır sonu ve "" kaçışı. */
@@ -164,6 +170,11 @@ export function parsePlanCsv(text: string, maxRows = 1000): PlanParseResult {
       errors.push({ line, message: `${no}: tarih anlaşılamadı ("${cell("plannedDate")}"). GG.AA.YYYY yazın.` });
       continue;
     }
+    const approach = parseApproach(cell("approach"));
+    if (approach === undefined) {
+      errors.push({ line, message: `${no}: yaklaşım anlaşılamadı ("${cell("approach")}"). 1–5 ya da Fiyat, Güvenlik… yazın.` });
+      continue;
+    }
     const target = cell("targetPath");
     seen.add(no);
     rows.push({
@@ -174,9 +185,19 @@ export function parsePlanCsv(text: string, maxRows = 1000): PlanParseResult {
       category: cell("category").slice(0, 120) || null,
       plannedDate: date,
       notes: cell("notes").slice(0, 2000) || null,
+      approach,
       links: [...new Set(cell("links").split(/[|\n]/).map(normalizeLinkTarget).filter((x): x is string => Boolean(x)))].slice(0, 50),
     });
   }
   if (table.length - 1 > maxRows) errors.push({ line: maxRows + 2, message: `En fazla ${maxRows} satır okunur; fazlası atlandı.` });
   return { rows, errors };
 }
+
+/** İçerik takvimi için boş şablon (Excel uyumlu: UTF-8 BOM + noktalı virgül, CRLF). Başlıklar `HEADERS` ile okunur. */
+export const PLAN_CSV_TEMPLATE =
+  "﻿" +
+  [
+    "No;Başlık;Hedef kelime;Hedef URL;Kategori;Plan tarihi;İç bağlantılar;Yaklaşım;Not",
+    "132;Örnek: Bioetanol şömine güvenli mi?;bioetanol şömine güvenli mi;/somine-rehberi/bioetanol-somine-guvenli-mi;Bioetanol;15.01.2027;056|/somine-modelleri;4;Örnek satır, silin",
+  ].join("\r\n") +
+  "\r\n";

@@ -1,11 +1,8 @@
 import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
 import { RuleError } from "@/lib/errors";
-import { getSecret } from "@/lib/secrets";
 import { getSetting } from "@/lib/settings";
-import { secretKey } from "@/lib/integrations/catalog";
 import { enqueue } from "@/lib/jobs/queue";
 import { paidAllowed } from "@/lib/balance";
 import { latestBalance } from "@/lib/services/dataforseo-account";
@@ -16,7 +13,9 @@ import { normalizeDomain } from "@/lib/serp/core";
 import { COMP_LIMIT, COMP_MAX_RANK, estimateLabs, findOpportunities, SELF_LIMIT, SELF_MAX_RANK, type CompRanked } from "@/lib/labs/core";
 import { assertActiveCapacity, insertKeywords } from "./keywords";
 import { trackedFor } from "./backlinks";
-import { DataForSeoNotConfigured, RunRefused } from "./serp";
+import { RunRefused } from "./serp";
+import { reserveBudget, withReservation } from "./budget";
+import { EndpointDisabled, dataForSeoClient } from "./dataforseo-client";
 
 /**
  * Aylık kelime fırsatları (DataForSEO Labs, canlı). Bifire'ın ilk 100 + takip edilen rakiplerin (en fazla 5) ilk 20 kelimesi;
@@ -29,10 +28,7 @@ export type LabsDeps = { client?: LabsClient };
 
 async function client(projectId: string, deps?: LabsDeps): Promise<LabsClient> {
   if (deps?.client) return deps.client;
-  const [login, password] = await Promise.all([getSecret(projectId, secretKey("DATAFORSEO", "login")), getSecret(projectId, secretKey("DATAFORSEO", "password"))]);
-  if (!login || !password) throw new DataForSeoNotConfigured();
-  const e = env();
-  return { creds: { login, password }, opts: { baseUrl: e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined } };
+  return dataForSeoClient(projectId, { needs: ["labs.ranked_keywords"] });
 }
 
 export async function labsEstimate(projectId: string) {
@@ -48,7 +44,15 @@ export async function startLabsRun(projectId: string, input: { trigger: "SCHEDUL
   const stale = await prisma.labsRun.findMany({ where: { projectId, status: "RUNNING", startedAt: { lt: new Date(Date.now() - STALE_MS) } }, select: { id: true } });
   for (const r of stale) await prisma.labsRun.update({ where: { id: r.id }, data: { status: "FAILED", finishedAt: new Date(), error: "Çalıştırma zamanında bitmedi." } });
   if (await prisma.labsRun.findFirst({ where: { projectId, status: "RUNNING" }, select: { id: true } })) throw new RunRefused("Süren bir kelime fırsatı hesabı var. Bitince yeniden deneyin.");
-  return prisma.labsRun.create({ data: { projectId, trigger: input.trigger, jobId: input.jobId ?? null, createdById: input.createdById ?? null, estimatedUsd } });
+  const resv = await reserveBudget(projectId, {
+    family: "labs",
+    label: `Kelime fırsatları (${tracked.length} rakip)`,
+    estimatedUsd,
+    trigger: input.trigger,
+    createdById: input.createdById,
+    query: { kind: "ranked_keywords", inputs: { tracked: tracked.map((t) => JSON.stringify(t)) } },
+  });
+  return withReservation(resv, "labs", () => prisma.labsRun.create({ data: { projectId, trigger: input.trigger, jobId: input.jobId ?? null, createdById: input.createdById ?? null, estimatedUsd } }));
 }
 
 type Ctx = { projectId: string; runId: string; jobId: string | null; c: LabsClient };
@@ -65,10 +69,10 @@ async function fetchRanked(ctx: Ctx, target: string, maxRank: number, limit: num
     return r.rows;
   } catch (e) {
     const cost = e instanceof LabsTaskError ? Math.round(e.costUsd * 1e6) / 1e6 : 0;
-    const message = e instanceof DataForSeoError ? e.message : "Beklenmeyen hata.";
-    if (!(e instanceof DataForSeoError)) console.error("[labs]", target, e instanceof Error ? e.message : e);
+    const message = e instanceof DataForSeoError || e instanceof EndpointDisabled ? e.message : "Beklenmeyen hata.";
+    if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) console.error("[labs]", target, e instanceof Error ? e.message : e);
     await prisma.$transaction([
-      prisma.apiUsage.create({ data: { projectId: ctx.projectId, jobId: ctx.jobId, provider: "DATAFORSEO", endpoint: LABS_ENDPOINT, costUsd: cost, units: 0, ok: false } }),
+      ...(e instanceof EndpointDisabled ? [] : [prisma.apiUsage.create({ data: { projectId: ctx.projectId, jobId: ctx.jobId, provider: "DATAFORSEO", endpoint: LABS_ENDPOINT, costUsd: cost, units: 0, ok: false } })]),
       prisma.labsRun.update({ where: { id: ctx.runId }, data: { requestCount: { increment: 1 }, failedCount: { increment: 1 }, actualUsd: { increment: cost }, error: `${target}: ${message}`.slice(0, 300) } }),
     ]);
     return null;

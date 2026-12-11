@@ -1,4 +1,5 @@
-import { change, ctrChange, FIELD_TEXT, fmtDay, fmtInt, fmtPct, fmtPos, fmtRange, fmtStamp, positionChange, SEVERITY_TEXT, signed, STRATEGY_TEXT } from "./format";
+import { conversionKpi } from "./conversion";
+import { change, ctrChange, FIELD_TEXT, fmtDay, fmtInt, fmtPct, fmtPos, fmtRange, fmtStamp, positionChange, SEVERITY_TEXT, signed, STRATEGY_TEXT, unavailableText } from "./format";
 import { sectionsHtml, sectionsText } from "./doc-html";
 import { weeklyExtraSections } from "./weekly-sections";
 import type { Mover, Totals, WeeklyReport } from "./weekly";
@@ -105,22 +106,23 @@ ${table(["Tür", "Tıklama", "Pay", "Değişim"], typeRows, ["left", "right", "r
       ),
     );
   } else {
-    parts.push(section("Google arama performansı", unavailable(r.gsc.state === "not_connected" ? "Search Console henüz bağlanmadı." : `Search Console verisi yok. ${r.gsc.note ?? ""}`)));
+    parts.push(section("Google arama performansı", unavailable(unavailableText(r.gsc, "Search Console"))));
   }
 
   // GA4.
   if (r.ga4.state === "ok") {
     const a = r.ga4;
+    const conv = conversionKpi(a);
     const ev = a.events.length ? `<p style="margin:8px 0 0;font-size:13px;color:${C.fg}">${a.events.map((e) => `${esc(e.name)}: <b>${fmtInt(e.count)}</b>`).join(" · ")}</p>` : `<p style="margin:8px 0 0;font-size:13px;color:${C.muted}">GA4'te temel etkinlik (dönüşüm) olarak işaretli olay yok.</p>`;
     parts.push(
       section(
         "Organik ziyaret ve dönüşüm (GA4)",
-        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 -6px"><tr>${kpi("Organik oturum", fmtInt(a.sessions), change(a.sessions, a.prevSessions), `etkileşimli ${fmtInt(a.engaged)}`)}${kpi("Dönüşüm", fmtInt(a.keyEvents), change(a.keyEvents, a.prevKeyEvents), "önceki 7 güne göre")}</tr></table>${ev}`,
+        `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 -6px"><tr>${kpi("Organik oturum", fmtInt(a.sessions), change(a.sessions, a.prevSessions), `etkileşimli ${fmtInt(a.engaged)}`)}${kpi(conv.label, fmtInt(conv.value), change(conv.value, conv.prev), "önceki 7 güne göre")}</tr></table>${conv.note ? `<p style="margin:8px 0 0;font-size:12px;color:${C.muted}">${esc(conv.note)}</p>` : ""}${ev}`,
         `${esc(fmtRange(a.range))} · Çerez onayı vermeyen ziyaretçiler GA4'e düşmez; trafikte ana kaynak Search Console'dur.`,
       ),
     );
   } else {
-    parts.push(section("Organik ziyaret ve dönüşüm (GA4)", unavailable(r.ga4.state === "not_connected" ? "GA4 henüz bağlanmadı." : `GA4 verisi yok. ${r.ga4.note ?? ""}`)));
+    parts.push(section("Organik ziyaret ve dönüşüm (GA4)", unavailable(unavailableText(r.ga4, "GA4"))));
   }
 
   // İndeks.
@@ -174,7 +176,7 @@ ${r.alerts.length ? table(["Uyarı", "Önem", "Açıldı"], r.alerts.map((a) => 
       ),
     );
   } else {
-    parts.push(section("Sayfa hızı (PageSpeed)", unavailable(r.psi.state === "not_connected" ? "PageSpeed API anahtarı henüz girilmedi." : `Ölçüm yok. ${r.psi.note ?? ""}`)));
+    parts.push(section("Sayfa hızı (PageSpeed)", unavailable(unavailableText(r.psi, "PageSpeed", "PageSpeed API anahtarı henüz girilmedi.", "Ölçüm yok."))));
   }
 
   const extra = weeklyExtraSections(r);
@@ -218,8 +220,11 @@ export function renderWeeklyText(r: WeeklyReport, link: string | null) {
     const g = r.gsc;
     L.push(`GOOGLE ARAMA (${fmtRange(g.range)})`);
     L.push(`  Tıklama ${fmtInt(g.cur.clicks)} (${change(g.cur.clicks, g.prev.clicks).text}) · Gösterim ${fmtInt(g.cur.impressions)} (${change(g.cur.impressions, g.prev.impressions).text}) · CTR ${fmtPct(g.cur.ctr)} · Konum ${fmtPos(g.cur.position)}`);
-  } else L.push(`GOOGLE ARAMA: ${r.gsc.state === "not_connected" ? "bağlı değil" : "veri yok"}`);
-  if (r.ga4.state === "ok") L.push(`GA4 ORGANİK (${fmtRange(r.ga4.range)}): ${fmtInt(r.ga4.sessions)} oturum · ${fmtInt(r.ga4.keyEvents)} dönüşüm`);
+  } else L.push(`GOOGLE ARAMA: ${r.gsc.state === "not_connected" ? "bağlı değil" : r.gsc.state === "error" ? "API hatası" : "veri yok"}`);
+  if (r.ga4.state === "ok") {
+    const conv = conversionKpi(r.ga4);
+    L.push(`GA4 ORGANİK (${fmtRange(r.ga4.range)}): ${fmtInt(r.ga4.sessions)} oturum · ${conv.label.toLocaleLowerCase("tr-TR")} ${fmtInt(conv.value)}`);
+  }
   L.push(`İÇERİK: bu hafta ${r.content.publishedTotal} yayın · ${r.content.overdueTotal} geciken`);
   L.push(`TEKNİK: açık kritik ${r.issues.open.CRITICAL}, yüksek ${r.issues.open.HIGH}, orta ${r.issues.open.MEDIUM}, düşük ${r.issues.open.LOW} · açık uyarı ${r.alerts.length}`);
   const extra = weeklyExtraSections(r);

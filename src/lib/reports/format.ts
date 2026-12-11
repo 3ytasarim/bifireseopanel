@@ -51,4 +51,11 @@ export const SEVERITY_TEXT: Record<Severity, string> = { CRITICAL: "Kritik", HIG
 export const STRATEGY_TEXT: Record<string, string> = { mobile: "Mobil", desktop: "Masaüstü" };
 export const FIELD_TEXT: Record<string, string> = { FAST: "Hızlı", AVERAGE: "Orta", SLOW: "Yavaş" };
 
+/** Bölüm kutusu metni: "bağlı değil", "veri yok" ve "API hatası" ayrı yazılır. */
+export function unavailableText(u: { state: "not_connected" | "no_data" | "error"; note?: string }, what: string, notConnected = `${what} henüz bağlanmadı.`, noData = `${what} verisi yok.`) {
+  if (u.state === "not_connected") return notConnected;
+  const head = u.state === "error" ? `${what} verisi alınamadı: son istek hata verdi (API Control Center › Kayıtlar).` : noData;
+  return `${head} ${u.note ?? ""}`.trim();
+}
+
 export const signed = (v: number) => (v > 0 ? `+${fmtInt(v)}` : v < 0 ? `−${fmtInt(-v)}` : "0");

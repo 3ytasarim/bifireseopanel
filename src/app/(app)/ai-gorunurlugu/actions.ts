@@ -1,7 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import type { AiIntent, AiPromptSource } from "@prisma/client";
+import type { AiIntent, AiPromptSource, ConsumerApproach } from "@prisma/client";
+import { APPROACH_IDS } from "@/lib/content/core";
 import { failure, fieldErrors, formObject, type ActionState } from "@/lib/action";
 import { audit } from "@/lib/audit";
 import { assertAdmin } from "@/lib/auth/guard";
@@ -39,6 +40,7 @@ function refresh() {
 const promptSchema = z.object({
   text: z.string().trim().min(PROMPT_MIN_CHARS, `En az ${PROMPT_MIN_CHARS} karakter.`).max(PROMPT_MAX_CHARS, `En fazla ${PROMPT_MAX_CHARS} karakter (DataForSEO sınırı).`),
   intent: z.enum(INTENTS, { error: "Niyet seçin." }),
+  approach: z.preprocess((v) => (v === "" ? undefined : v), z.enum(APPROACH_IDS as [ConsumerApproach, ...ConsumerApproach[]], { error: "Geçersiz yaklaşım." }).optional()),
   note: z.string().trim().max(200).optional(),
 });
 
@@ -47,7 +49,7 @@ async function activeRoom(projectId: string) {
 }
 
 /** Soruları ekler; var olanları atlar. Aktif üst sınır aşılırsa fazlası eklenmez. */
-async function insertPrompts(projectId: string, actorId: string, items: { text: string; intent: AiIntent; source: AiPromptSource }[]) {
+async function insertPrompts(projectId: string, actorId: string, items: { text: string; intent: AiIntent; source: AiPromptSource; approach?: ConsumerApproach | null }[]) {
   const existing = new Set((await prisma.aiPrompt.findMany({ where: { projectId, normalized: { in: items.map((i) => normalizePrompt(i.text)) } }, select: { normalized: true } })).map((p) => p.normalized));
   let room = await activeRoom(projectId);
   let added = 0;
@@ -63,7 +65,7 @@ async function insertPrompts(projectId: string, actorId: string, items: { text: 
       overLimit++;
       continue;
     }
-    await prisma.aiPrompt.create({ data: { projectId, text: i.text, normalized, intent: i.intent, source: i.source, createdById: actorId } });
+    await prisma.aiPrompt.create({ data: { projectId, text: i.text, normalized, intent: i.intent, approach: i.approach ?? null, source: i.source, createdById: actorId } });
     existing.add(normalized);
     room--;
     added++;
@@ -86,7 +88,7 @@ export async function addPrompt(_: ActionState, fd: FormData): Promise<ActionSta
     const { actor, project } = await guard("prompt");
     const p = promptSchema.safeParse(values);
     if (!p.success) return { ok: false, errors: fieldErrors(p.error), values };
-    const r = await insertPrompts(project.id, actor.id, [{ text: p.data.text.replace(/\s+/g, " "), intent: p.data.intent, source: "USER" }]);
+    const r = await insertPrompts(project.id, actor.id, [{ text: p.data.text.replace(/\s+/g, " "), intent: p.data.intent, approach: p.data.approach ?? null, source: "USER" }]);
     if (!r.added) return { ok: false, errors: { text: r.skipped ? "Bu soru zaten listede." : `En fazla ${PROMPT_ACTIVE_MAX} aktif soru olabilir.` }, values };
     refresh();
     return { ok: true, message: "Soru eklendi. Bir sonraki haftalık testte sorulur." };
@@ -236,7 +238,7 @@ export async function updatePrompt(id: string, _: ActionState, fd: FormData): Pr
     if (normalized !== cur.normalized && (await prisma.aiPrompt.findUnique({ where: { projectId_normalized: { projectId: project.id, normalized } } }))) {
       return { ok: false, errors: { text: "Bu soru zaten listede." }, values };
     }
-    await prisma.aiPrompt.update({ where: { id }, data: { text, normalized, intent: p.data.intent, note: p.data.note || null } });
+    await prisma.aiPrompt.update({ where: { id }, data: { text, normalized, intent: p.data.intent, approach: p.data.approach ?? null, note: p.data.note || null } });
     await audit({ actorId: actor.id, action: "ai_prompt_updated", entityType: "ai_prompt", entityId: id, summary: "AI test sorusu düzenlendi", before: { text: cur.text }, after: { text } });
     refresh();
     return { ok: true, message: "Kaydedildi. Geçmiş yanıtlar sorulduğu andaki metinle saklanır." };

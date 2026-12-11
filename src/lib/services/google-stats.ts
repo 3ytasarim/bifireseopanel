@@ -129,9 +129,10 @@ export async function organicSummary(projectId: string, days = 28) {
   const [cur, prev, events] = await Promise.all([
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: p.cur }, _sum: { sessions: true, engagedSessions: true, keyEvents: true } }),
     prisma.ga4LandingDay.aggregate({ where: { projectId, date: p.prev }, _sum: { sessions: true, keyEvents: true } }),
-    prisma.ga4EventDay.groupBy({ by: ["eventName"], where: { projectId, date: p.cur }, _sum: { count: true }, orderBy: { _sum: { count: "desc" } } }),
+    prisma.ga4EventDay.groupBy({ by: ["eventName"], where: { projectId, date: p.cur, count: { gt: 0 } }, _sum: { count: true }, orderBy: { _sum: { count: "desc" } } }),
   ]);
   return {
+    range: p,
     last: last.date,
     sessions: cur._sum.sessions ?? 0,
     engaged: cur._sum.engagedSessions ?? 0,

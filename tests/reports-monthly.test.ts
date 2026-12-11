@@ -60,7 +60,7 @@ describe("sıralama hareketleri", () => {
   });
   it("ilk 3/10 sayımı, rakip tablosu ve grup özeti", () => {
     const pairs = [pair("a", 1, 2, { group: "Şömine", comps: { r1: 1 } }), pair("b", 9, 12, { group: "Şömine", comps: { r1: 5 } }), pair("c", 30, 8, { group: "Soba" })];
-    expect(countTop(pairs.map((p) => p.cur))).toEqual({ top3: 1, top10: 2, measured: 3 });
+    expect(countTop(pairs.map((p) => p.cur))).toEqual({ top3: 1, top10: 2, top50: 3, measured: 3 });
     expect(competitorTable(pairs, { r1: "Rakip A" })).toEqual([
       { name: "Bifire", top3: 1, top10: 2, ahead: 0 },
       { name: "Rakip A", top3: 1, top10: 2, ahead: 2 },

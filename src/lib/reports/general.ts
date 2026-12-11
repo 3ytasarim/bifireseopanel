@@ -355,7 +355,7 @@ function searchSection(r: GeneralReport): DocSection {
     items.push({ label: "Google gösterim", value: fmtInt(g.cur.impressions), delta: change(g.cur.impressions, g.prev.impressions), sub: `ort. konum ${fmtPos(g.cur.position)}` });
   }
   if (b.state === "ok") items.push({ label: "Bing tıklama", value: fmtInt(b.clicks), delta: change(b.clicks, b.prevClicks), sub: `${fmtInt(b.impressions)} gösterim` });
-  const notes = [g.state === "ok" ? `Google: ${fmtDay(g.range.start)} – ${fmtDay(g.range.end)}.` : g.state === "not_connected" ? "Search Console bağlı değil." : "Search Console verisi yok.", b.state === "ok" ? `Bing: ${fmtDay(b.range.start)} – ${fmtDay(b.range.end)}.` : b.state === "not_connected" ? "Bing bağlı değil." : "Bing verisi yok."];
+  const notes = [g.state === "ok" ? `Google: ${fmtDay(g.range.start)} – ${fmtDay(g.range.end)}.` : g.state === "not_connected" ? "Search Console bağlı değil." : g.state === "error" ? "Search Console verisi alınamadı (API hatası)." : "Search Console verisi yok.", b.state === "ok" ? `Bing: ${fmtDay(b.range.start)} – ${fmtDay(b.range.end)}.` : b.state === "not_connected" ? "Bing bağlı değil." : "Bing verisi yok."];
   return { title: "Arama performansı (son 28 gün)", note: notes.join(" "), blocks: items.length ? [{ kind: "kpis", items }] : [{ kind: "box", text: "Arama motoru verisi yok." }] };
 }
 

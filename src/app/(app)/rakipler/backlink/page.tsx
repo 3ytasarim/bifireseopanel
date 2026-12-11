@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Link2 } from "lucide-react";
-import { Badge, Card, cn, DataTable, EmptyState, Metric, Notice, PageHeader, SourceChip } from "@/components/ui/primitives";
+import { Badge, btn, Card, cn, DataTable, EmptyState, Metric, Notice, PageHeader, SourceChip } from "@/components/ui/primitives";
 import { requireActor } from "@/lib/auth/guard";
 import { fmtDate } from "@/lib/format";
 import { getProject } from "@/lib/project";
@@ -54,7 +54,18 @@ export default async function BacklinkPage() {
 
   return (
     <>
-      <PageHeader eyebrow="Rakipler & Bağlantılar" title="Backlink" description="Bifire'a bağlantı veren siteler ve rakiplerle karşılaştırma. Sayılar DataForSEO'nun tarayıcısına göredir; Search Console ya da başka araçlarla birebir aynı olmaz." />
+      <PageHeader
+        eyebrow="Rakipler & Bağlantılar"
+        title="Backlink"
+        description="Bifire'a bağlantı veren siteler ve rakiplerle karşılaştırma. Sayılar DataForSEO'nun tarayıcısına göredir; Search Console ya da başka araçlarla birebir aynı olmaz."
+        actions={
+          o ? (
+            <a href={"/rakipler/backlink/disa-aktar"} className={cn(btn.base, btn.secondary)}>
+              CSV indir
+            </a>
+          ) : null
+        }
+      />
       <CompetitorTabs active="backlink" />
       <div className="mb-4">
         <BacklinkStatus projectId={project.id} isAdmin={isAdmin} kind="WEEKLY" />

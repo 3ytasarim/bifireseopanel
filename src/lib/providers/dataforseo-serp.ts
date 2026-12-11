@@ -1,3 +1,4 @@
+import { isFreePath } from "@/lib/dataforseo/catalog";
 import { z } from "@/lib/zod";
 import { DATAFORSEO_BASE, DataForSeoError, explainCode } from "./dataforseo";
 
@@ -12,7 +13,8 @@ import { DATAFORSEO_BASE, DataForSeoError, explainCode } from "./dataforseo";
 export type SerpKind = "organic" | "maps";
 export type SerpDeviceName = "desktop" | "mobile";
 export type Creds = { login: string; password: string };
-export type ClientOpts = { baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number };
+/** `guard`: ücretli çağrı kapısı (pasif uçta fırlatır); ağ isteğinden önce çalışır. */
+export type ClientOpts = { baseUrl?: string; fetchImpl?: typeof fetch; timeoutMs?: number; guard?: (path: string) => void };
 
 export type SerpTaskInput = {
   /** Bizim görev kimliğimiz; yanıtta `tag` olarak geri gelir. */
@@ -78,6 +80,7 @@ export type SerpResult = z.infer<typeof serpResult>;
 const readyItem = z.object({ id: z.string(), tag: z.string().nullable().optional() }).passthrough();
 
 export async function call(creds: Creds, method: "GET" | "POST", path: string, body: unknown, opts: ClientOpts): Promise<Envelope> {
+  opts.guard?.(path);
   const f = opts.fetchImpl ?? fetch;
   const auth = Buffer.from(`${creds.login}:${creds.password}`).toString("base64");
   let res: Response;
@@ -90,7 +93,14 @@ export async function call(creds: Creds, method: "GET" | "POST", path: string, b
       cache: "no-store",
     });
   } catch (e) {
-    throw new DataForSeoError(`DataForSEO'ya ulaşılamadı (${e instanceof Error ? e.name : "ağ hatası"}).`, null);
+    const uncertain = method === "POST" && !isFreePath(path);
+    throw new DataForSeoError(
+      uncertain
+        ? `DataForSEO yanıt vermedi (${e instanceof Error ? e.name : "ağ hatası"}). İstek ulaşmış ve ücret alınmış olabilir; iş tekrar denenmedi, doğrulama bekliyor.`
+        : `DataForSEO'ya ulaşılamadı (${e instanceof Error ? e.name : "ağ hatası"}).`,
+      null,
+      uncertain,
+    );
   }
   if (res.status === 401) throw new DataForSeoError(explainCode(401, ""), 40100);
   const json: unknown = await res.json().catch(() => null);
@@ -104,7 +114,8 @@ export async function call(creds: Creds, method: "GET" | "POST", path: string, b
 
 function taskBody(kind: SerpKind, t: SerpTaskInput) {
   const base = { keyword: t.keyword, language_code: t.languageCode, device: t.device, depth: t.depth, tag: t.tag };
-  return kind === "organic" ? { ...base, location_code: t.locationCode } : { ...base, location_coordinate: t.locationCoordinate };
+  // Organikte koordinat verilmişse (ek konum) ülke kodu yerine o kullanılır; harita her zaman koordinatla.
+  return kind === "organic" && !t.locationCoordinate ? { ...base, location_code: t.locationCode } : { ...base, location_coordinate: t.locationCoordinate };
 }
 
 export type PostedTask = { tag: string; providerTaskId: string | null; costUsd: number; ok: boolean; error: string | null };

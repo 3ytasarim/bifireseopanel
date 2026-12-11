@@ -253,11 +253,24 @@ export function mapsTaskCost(depth: number, live = false) {
   return Math.max(1, Math.ceil(depth / 100)) * p.maps100;
 }
 
-export type RunShape = { keywords: number; organicDevices: number; maps: boolean; live?: boolean };
+export type RunShape = {
+  keywords: number;
+  organicDevices: number;
+  maps: boolean;
+  live?: boolean;
+  /** Ek konumlar: her biri kendi organik/harita seçimiyle ana konumun üstüne eklenir. */
+  extras?: { organic: boolean; maps: boolean }[];
+};
 
-/** Bir ölçüm çalıştırmasının tahmini maliyeti (USD). */
+/** Tek konumun kelime başı maliyeti. */
+export function perKeywordCost(organicDevices: number, maps: boolean, live = false) {
+  return organicDevices * organicTaskCost(ORGANIC_DEPTH, live) + (maps ? mapsTaskCost(MAPS_DEPTH, live) : 0);
+}
+
+/** Bir ölçüm çalıştırmasının tahmini maliyeti (USD). Maliyet konum sayısıyla çarpılır. */
 export function estimateRunCost(s: RunShape) {
-  const perKeyword = s.organicDevices * organicTaskCost(ORGANIC_DEPTH, s.live) + (s.maps ? mapsTaskCost(MAPS_DEPTH, s.live) : 0);
+  let perKeyword = perKeywordCost(s.organicDevices, s.maps, s.live);
+  for (const x of s.extras ?? []) perKeyword += perKeywordCost(x.organic ? s.organicDevices : 0, x.maps && s.maps, s.live);
   return round6(s.keywords * perKeyword);
 }
 

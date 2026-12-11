@@ -9,13 +9,16 @@ import { fmtDate, fmtDateTime } from "@/lib/format";
 import { getProject } from "@/lib/project";
 import { STAGE_LABEL } from "@/lib/services/content-plan";
 import { change, fmtChange, fmtPct, fmtPos, inspectionLabel, pageOrganic, pageSummary } from "@/lib/services/google-stats";
-import { pageLeadDetail } from "@/lib/services/crm-view";
 import { rankMatrix, sameUrl, type MatrixRow } from "@/lib/services/rankings";
 import { ISSUE_RULES, SEVERITY_VIEW } from "@/lib/site/issues";
 import { TASK_PRIORITY_VIEW, TASK_STATUS_VIEW } from "@/lib/tasks/core";
 import { RankValue } from "@/components/rank";
 import { PAGE_TYPE_LABEL, pathOf } from "@/lib/site/url";
 import { STAGE_TONE, STATUS_VIEW } from "../labels";
+import { ActionForm } from "@/components/ui/action-form";
+import { APPROACH_SHORT, linksComplete, updatedAt } from "@/lib/content/core";
+import { ApproachSelect } from "../../icerik/approach-select";
+import { setPageApproach } from "../../icerik/actions";
 
 export const metadata: Metadata = { title: "Sayfa ayrıntısı" };
 
@@ -29,7 +32,7 @@ export default async function PageDetail({ params }: { params: Promise<{ id: str
   const page = await prisma.page.findFirst({ where: { id, projectId: project.id }, include: { planItems: { include: { plannedLinks: true } } } });
   if (!page) notFound();
 
-  const [snapshots, inbound, outbound, issues, crawl, gsc, inspection, ga4, matrix, tasks, leads] = await Promise.all([
+  const [snapshots, inbound, outbound, issues, crawl, gsc, inspection, ga4, matrix, tasks, extLinks] = await Promise.all([
     prisma.pageSnapshot.findMany({ where: { pageId: page.id }, orderBy: { takenAt: "desc" }, take: 30 }),
     prisma.internalLink.findMany({ where: { projectId: project.id, toUrl: page.url, active: true }, orderBy: { fromUrl: "asc" }, take: 300 }),
     prisma.internalLink.findMany({ where: { projectId: project.id, fromUrl: page.url, active: true }, orderBy: { toUrl: "asc" }, take: 300 }),
@@ -44,12 +47,12 @@ export default async function PageDetail({ params }: { params: Promise<{ id: str
       orderBy: [{ priority: "asc" }, { createdAt: "desc" }],
       select: { id: true, title: true, status: true, priority: true, dueDate: true },
     }),
-    pageLeadDetail(project.id, page.path),
+    prisma.externalLink.findMany({ where: { pageId: page.id, publication: { projectId: project.id } }, include: { publication: { select: { url: true, platform: true, title: true } } }, orderBy: { lastFoundAt: { sort: "desc", nulls: "last" } } }),
   ]);
+  const pageUpdated = updatedAt(page);
   const ranksHere = matrix.rows.filter((r) => (["ORGANIC:MOBILE", "ORGANIC:DESKTOP"] as const).some((k) => r.cells[k]?.url && sameUrl(r.cells[k]!.url!, page.url)));
   const targeting = matrix.rows.filter((r) => r.targetPageId === page.id);
   const [inspLabel, inspTone] = inspectionLabel(inspection);
-  const maxLeadWeek = Math.max(1, ...(leads?.weeks.map((w) => w.count) ?? [0]));
   const maxWeek = Math.max(1, ...(gsc?.weeks.map((w) => w.clicks) ?? [0]));
   const plan = page.planItems[0] ?? null;
 
@@ -165,30 +168,6 @@ export default async function PageDetail({ params }: { params: Promise<{ id: str
               </p>
             ) : null}
           </Card>
-
-          <Card
-            title="Bu sayfadan gelen talep"
-            description={leads ? `Bifire CRM · bu sayfadaki formlardan · son 28 tamamlanmış gün, önceki 28 güne göre · son çekim ${fmtDateTime(leads.lastSyncAt)}` : "Bifire CRM bağlandığında bu sayfadaki formlardan gelen talep sayısı burada görünür (yalnız sayılar)."}
-          >
-            {leads ? (
-              <div className="flex flex-col gap-5">
-                <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                  <Stat k="Talep" v={leads.cur.toLocaleString("tr-TR")} d={fmtChange(change(leads.cur, leads.prev))} />
-                  <Stat k="Önceki 28 gün" v={leads.prev.toLocaleString("tr-TR")} />
-                  <Stat k="100 tıklama başına" v={gsc && gsc.cur.clicks ? ((leads.cur / gsc.cur.clicks) * 100).toLocaleString("tr-TR", { maximumFractionDigits: 1 }) : "—"} d={gsc ? "organik tıklamaya göre, yaklaşık" : "Search Console verisi yok"} />
-                </dl>
-                <div>
-                  <p className="mb-2 text-xs text-muted">Haftalık talep (12 hafta)</p>
-                  <div className="flex h-16 items-end gap-1" role="img" aria-label={`Son 12 haftanın talepleri: ${leads.weeks.map((w) => w.count).join(", ")}`}>
-                    {leads.weeks.map((w) => (
-                      <span key={w.start.toISOString()} title={`${fmtDate(w.start)} haftası: ${w.count} talep`} className="flex-1 rounded-t bg-accent/70" style={{ height: `${Math.max(2, (w.count / maxLeadWeek) * 100)}%` }} />
-                    ))}
-                  </div>
-                </div>
-                {leads.forms.length ? <p className="text-[13px] text-muted">Form türü: {leads.forms.map((f) => `${f.label} ${f.count}`).join(" · ")}</p> : null}
-              </div>
-            ) : null}
-          </Card>
         </div>
 
         <div className="flex flex-col gap-4">
@@ -227,9 +206,38 @@ export default async function PageDetail({ params }: { params: Promise<{ id: str
               {page.category ? <Item k="Kategori" v={page.category} /> : null}
               <Item k="Yayın tarihi" v={fmtDate(page.publishedAt)} />
               <Item k="Sitede son güncelleme" v={fmtDate(page.siteUpdatedAt)} />
+              <Item k="Güncellendi işareti" v={pageUpdated ? fmtDate(pageUpdated) : "Yok (ilk görülmeden sonra güncellenmedi)"} />
+              <Item k="Tüketici yaklaşımı" v={page.approach ? APPROACH_SHORT[page.approach] : "Etiket yok"} />
               <Item k="Panelde ilk görülme" v={fmtDate(page.firstSeenAt)} />
               <Item k="Kaynak" v={page.source === "EXPORT" ? "Site dışa aktarımı" : "Site haritası"} />
             </dl>
+          </Card>
+
+          {actor.role === "ADMIN" ? (
+            <Card title="Yaklaşım etiketi">
+              <ActionForm action={setPageApproach} label="Kaydet" pendingText="Kaydediliyor…">
+                <input type="hidden" name="pageId" value={page.id} />
+                <ApproachSelect defaultValue={page.approach} emptyLabel="Etiket yok" />
+              </ActionForm>
+            </Card>
+          ) : null}
+
+          <Card title={`Dış yayınlardan gelen bağlantılar (${extLinks.length})`} description="İçerik & Bağlantılar › Dış yayınlar kayıtlarından.">
+            {extLinks.length ? (
+              <ul className="flex flex-col gap-2 text-[13px]">
+                {extLinks.map((l) => (
+                  <li key={l.id} className="flex flex-wrap items-center gap-2">
+                    <span className="max-w-full truncate font-semibold">{l.publication.title ?? new URL(l.publication.url).hostname}</span>
+                    <Badge tone={l.status === "FOUND" ? "success" : l.status === "MISSING" ? "danger" : "neutral"}>{l.status === "FOUND" ? "Var" : l.status === "MISSING" ? "Yok" : "Kontrol edilmedi"}</Badge>
+                    {l.rel ? <Badge tone="warning">{l.rel}</Badge> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-[13px] text-muted">
+                Kayıtlı dış yayın bu sayfaya bağlantı vermiyor. <TextLink href="/icerik/dis-yayinlar">Dış yayınlar</TextLink>
+              </p>
+            )}
           </Card>
 
           {plan ? (
@@ -239,7 +247,7 @@ export default async function PageDetail({ params }: { params: Promise<{ id: str
                 <Item k="Planlanan tarih" v={fmtDate(plan.plannedDate)} />
                 {plan.targetKeyword ? <Item k="Hedef kelime" v={plan.targetKeyword} /> : null}
                 {plan.plannedLinks.length ? (
-                  <Item k="Planlanan bağlantılar" v={`${plan.plannedLinks.filter((l) => l.appliedAt).length} / ${plan.plannedLinks.length} uygulandı`} />
+                  <Item k="Planlanan bağlantılar" v={linksComplete(plan.plannedLinks) ? "Bağlantılar tamam" : `${plan.plannedLinks.filter((l) => l.appliedAt).length} / ${plan.plannedLinks.length} uygulandı`} />
                 ) : null}
               </div>
             </Card>

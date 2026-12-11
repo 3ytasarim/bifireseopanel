@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { CircleCheck, CircleDashed, TriangleAlert } from "lucide-react";
-import { Card, Metric, Notice, PageHeader, SourceChip, TextLink, cn } from "@/components/ui/primitives";
+import { ArrowDown, ArrowUp, CircleCheck, CircleDashed, TriangleAlert } from "lucide-react";
+import { Badge, Card, Metric, Notice, PageHeader, SourceChip, TextLink, cn } from "@/components/ui/primitives";
 import { requireActor } from "@/lib/auth/guard";
 import { prisma } from "@/lib/db";
 import { fmtDate, fmtDateTime, fmtUsd } from "@/lib/format";
@@ -9,8 +9,12 @@ import { listIntegrations } from "@/lib/integrations/status";
 import { getProject } from "@/lib/project";
 import { balanceSummary } from "@/lib/services/balance-summary";
 import { bandCounts, rankMatrix } from "@/lib/services/rankings";
+import { conversionKpi } from "@/lib/reports/conversion";
+import { verifiedConversions } from "@/lib/services/conversions";
 import { change, fmtChange, fmtPct, fmtPos, organicSummary, siteSummary } from "@/lib/services/google-stats";
-import { crmOverview } from "@/lib/services/crm-view";
+import { trend } from "@/lib/services/ai-view";
+import { aiTotals, importantRankChanges, PRIORITY_TASKS_MAX, RANK_MOVE_MIN, sortPriorityTasks } from "@/lib/overview/core";
+import { TASK_PRIORITY_VIEW } from "@/lib/tasks/core";
 
 export const metadata: Metadata = { title: "Genel Bakış" };
 
@@ -21,7 +25,7 @@ type Step = { label: string; done: boolean; hint: string; href: string; phase: s
 export default async function OverviewPage() {
   const actor = await requireActor();
   const project = await getProject();
-  const [integrations, balance, admins, gsc7, gsc28, ga4, criticalIssues, criticalAlerts, lastCrawl, ranks, crm] = await Promise.all([
+  const [integrations, balance, admins, gsc7, gsc28, ga4, criticalIssues, criticalAlerts, lastCrawl, ranks] = await Promise.all([
     listIntegrations(project.id),
     balanceSummary(project.id),
     prisma.user.findMany({ where: { role: "ADMIN", status: "ACTIVE" }, select: { mfaEnabled: true } }),
@@ -32,12 +36,24 @@ export default async function OverviewPage() {
     prisma.alert.count({ where: { projectId: project.id, resolvedAt: null, severity: "CRITICAL" } }),
     prisma.crawlRun.findFirst({ where: { projectId: project.id, status: "DONE" }, orderBy: { startedAt: "desc" }, select: { finishedAt: true } }),
     rankMatrix(project.id),
-    crmOverview(project.id),
   ]);
+  const [aiRuns, openTasks] = await Promise.all([
+    trend(project.id, 2),
+    prisma.task.findMany({ where: { projectId: project.id, status: "OPEN" }, select: { id: true, title: true, priority: true, dueDate: true, createdAt: true, source: true }, take: 200 }),
+  ]);
+  const rankChanges = importantRankChanges(ranks.rows);
+  const aiCur = aiRuns.length ? aiTotals(aiRuns[aiRuns.length - 1].stats) : null;
+  const aiPrev = aiRuns.length > 1 ? aiTotals(aiRuns[0].stats) : null;
+  const aiLastAt = aiRuns.length ? aiRuns[aiRuns.length - 1].startedAt : null;
+  const priorityTasks = sortPriorityTasks(openTasks).slice(0, PRIORITY_TASKS_MAX);
+  const today = new Date(new Date().toISOString().slice(0, 10));
+  const pct = (v: number | null) => (v == null ? "—" : `%${Math.round(v * 100)}`);
+  const pp = (cur: number | null, prev: number | null) => (cur == null || prev == null ? null : `${cur >= prev ? "+" : "−"}${Math.abs(Math.round((cur - prev) * 100))} puan, önceki çalıştırmaya göre`);
   const measuredKw = ranks.rows.filter((r) => r.lastMeasuredAt);
   const bands = bandCounts(ranks.rows);
   const lastRankAt = measuredKw.reduce<Date | null>((a, r) => (!a || r.lastMeasuredAt! > a ? r.lastMeasuredAt : a), null);
-  const anyData = Boolean(gsc7 || ga4 || lastCrawl || crm);
+  const anyData = Boolean(gsc7 || ga4 || lastCrawl);
+  const conv = ga4 ? conversionKpi({ ...ga4, verified: await verifiedConversions(project.id, ga4.range.cur, ga4.range.prev) }) : null;
   const st = (k: string) => integrations.find((i) => i.kind === k)?.status ?? "NOT_CONFIGURED";
   const connected = (k: string) => ["OK", "CONFIGURED"].includes(st(k));
 
@@ -50,7 +66,6 @@ export default async function OverviewPage() {
     { label: "PageSpeed Insights", done: connected("PAGESPEED"), hint: "Google Cloud'dan ücretsiz API anahtarı.", href: "/ayarlar/entegrasyonlar", phase: "1b" },
     { label: "DataForSEO", done: st("DATAFORSEO") === "OK", hint: "50 USD yükleme sonrası API bilgileri girilir; bakiye otomatik okunur.", href: "/ayarlar/entegrasyonlar", phase: "2" },
     { label: "Bing Webmaster Tools", done: connected("BING"), hint: "Site doğrulandı; API anahtarı girilecek.", href: "/ayarlar/entegrasyonlar", phase: "3" },
-    { label: "Bifire CRM talep özeti", done: st("CRM") === "OK", hint: "Hangi sayfadan kaç talep geldiği (yalnız sayılar). CRM'in yeni sürümü canlıda olmalı.", href: "/ayarlar/entegrasyonlar", phase: "4" },
   ];
   const doneCount = steps.filter((s) => s.done).length;
 
@@ -78,10 +93,15 @@ export default async function OverviewPage() {
           source={<SourceChip source="DataForSEO SERP" kind="Sağlayıcı ölçümü" at={lastRankAt ? fmtDate(lastRankAt) : null} />}
         />
         <Metric label="Açık kritik sorun" value={lastCrawl ? String(criticalIssues + criticalAlerts) : null} hint={lastCrawl ? "Tarama + günlük kontroller" : undefined} source={<SourceChip source="Site taraması" kind="Sistem" at={lastCrawl?.finishedAt ? fmtDateTime(lastCrawl.finishedAt) : null} />} />
-        <Metric label="AI yanıtlarında kaynak gösterimi" value={null} source={<SourceChip source="LLM Responses" kind="Örneklem" />} />
+        <Metric
+          label="AI yanıtlarında kaynak gösterimi"
+          value={aiCur && aiCur.answered ? pct(aiCur.citeRate) : null}
+          hint={aiCur && aiCur.answered ? `${aiCur.cited}/${aiCur.answered} yanıtta ${project.siteUrl.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")} kaynak` : undefined}
+          source={<SourceChip source="LLM Responses" kind="Örneklem" at={aiLastAt ? fmtDate(aiLastAt) : null} />}
+        />
       </div>
 
-      {gsc28 || ga4 || crm ? (
+      {gsc28 || ga4 ? (
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
           {gsc28 ? (
             <Card title="Search Console · son 28 gün" description={`${fmtDate(gsc28.last)} tarihine kadar (veri 2–3 gün gecikmeli) · önceki 28 güne göre`}>
@@ -108,30 +128,81 @@ export default async function OverviewPage() {
               <dl className="grid grid-cols-3 gap-4">
                 <Kpi k="Oturum" v={ga4.sessions.toLocaleString("tr-TR")} d={fmtChange(change(ga4.sessions, ga4.prevSessions))} />
                 <Kpi k="Etkileşimli" v={ga4.engaged.toLocaleString("tr-TR")} />
-                <Kpi k="Dönüşüm" v={Math.round(ga4.keyEvents).toLocaleString("tr-TR")} d={fmtChange(change(ga4.keyEvents, ga4.prevKeyEvents))} />
+                <Kpi k={conv!.label} v={Math.round(conv!.value).toLocaleString("tr-TR")} d={fmtChange(change(conv!.value, conv!.prev))} />
               </dl>
               <p className="mt-4 text-xs text-muted">
                 {ga4.events.length ? ga4.events.map((e) => `${e.name}: ${Math.round(e.count)}`).join(" · ") : "Organik kanalda temel etkinlik (dönüşüm) kaydı yok."}
               </p>
             </Card>
           ) : null}
-          {crm ? (
-            <Card title="Siteden gelen talep · son 28 gün" description={`Bifire CRM · ${fmtDate(crm.to)} tarihine kadar · önceki 28 güne göre · son çekim ${fmtDateTime(crm.lastSyncAt)}`}>
-              <dl className="grid grid-cols-2 gap-4">
-                <Kpi k="Siteden (formlar)" v={crm.website.toLocaleString("tr-TR")} d={fmtChange(change(crm.website, crm.websitePrev))} />
-                <Kpi k="Tüm kanallar" v={crm.all.toLocaleString("tr-TR")} d={fmtChange(change(crm.all, crm.allPrev))} />
-              </dl>
-              <p className="mt-4 text-xs text-muted">
-                {crm.sources.length ? crm.sources.map((s) => `${s.label}: ${s.count.toLocaleString("tr-TR")}`).join(" · ") : "Bu dönemde CRM'e talep düşmedi."}
-              </p>
-              {crm.status === "ERROR" ? <p className="mt-2 text-xs font-semibold text-warning">Son çekim başarısız; rakamlar bir önceki başarılı çekime aittir.</p> : null}
-              <p className="mt-3 text-[13px]">
-                <TextLink href="/sayfalar">Talep getiren sayfalar →</TextLink>
-              </p>
-            </Card>
-          ) : null}
         </div>
       ) : null}
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+        <Card title="Önemli sıralama değişimleri" description={`Ana konum, organik · son iki ölçüm · en az ${RANK_MOVE_MIN} sıra ya da ilk 3/10 sınırı`}>
+          {rankChanges.length ? (
+            <ul className="flex flex-col divide-y divide-line">
+              {rankChanges.map((c) => (
+                <li key={c.id} className="flex items-start gap-3 py-2.5">
+                  {c.up ? <ArrowUp aria-label="Yükseldi" className="mt-0.5 size-4 shrink-0 text-success" /> : <ArrowDown aria-label="Düştü" className="mt-0.5 size-4 shrink-0 text-danger" />}
+                  <div className="min-w-0 flex-1">
+                    <Link href={`/anahtar-kelimeler/${c.id}`} className="text-[13.5px] font-semibold break-words text-accent-ink underline-offset-4 hover:underline">
+                      {c.text}
+                    </Link>
+                    <p className="text-xs text-muted">
+                      {c.device} · {c.reason}
+                    </p>
+                  </div>
+                  <span className="tabular shrink-0 text-[13px] whitespace-nowrap">
+                    <span className="text-muted">{c.prev ?? "100+"}</span> → <span className="font-semibold">{c.cur ?? "100+"}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[13px] text-muted">{measuredKw.length ? "Son ölçümde önemli bir değişim yok." : "Henüz iki ölçüm yok."}</p>
+          )}
+        </Card>
+
+        <Card title="AI görünürlüğü özeti" description="Son AI testi · tüm platformlar toplamı">
+          {aiCur && aiCur.answered ? (
+            <>
+              <dl className="grid grid-cols-2 gap-4">
+                <Kpi k="Bifire anıldı" v={pct(aiCur.mentionRate)} d={pp(aiCur.mentionRate, aiPrev?.mentionRate ?? null)} />
+                <Kpi k="Kaynak gösterildi" v={pct(aiCur.citeRate)} d={pp(aiCur.citeRate, aiPrev?.citeRate ?? null)} />
+              </dl>
+              <p className="mt-3 text-xs text-muted">
+                {aiCur.answered} yanıt · {aiLastAt ? fmtDate(aiLastAt) : ""} · <TextLink href="/ai-gorunurlugu">AI görünürlüğü →</TextLink>
+              </p>
+            </>
+          ) : (
+            <p className="text-[13px] text-muted">Henüz AI testi yapılmadı.</p>
+          )}
+        </Card>
+
+        <Card title="Haftanın öncelikli görevleri" description={`${openTasks.length} açık görev · öncelik ve son tarihe göre`}>
+          {priorityTasks.length ? (
+            <ul className="flex flex-col divide-y divide-line">
+              {priorityTasks.map((t) => (
+                <li key={t.id} className="flex items-start gap-3 py-2.5">
+                  <Badge tone={TASK_PRIORITY_VIEW[t.priority][1]}>{TASK_PRIORITY_VIEW[t.priority][0]}</Badge>
+                  <div className="min-w-0 flex-1">
+                    <Link href={`/teknik-seo/gorevler/${t.id}`} className="text-[13.5px] font-semibold break-words text-accent-ink underline-offset-4 hover:underline">
+                      {t.title}
+                    </Link>
+                    {t.dueDate ? <p className={cn("text-xs", t.dueDate < today ? "font-semibold text-danger" : "text-muted")}>Son tarih {fmtDate(t.dueDate)}{t.dueDate < today ? " · gecikti" : ""}</p> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[13px] text-muted">Açık görev yok.</p>
+          )}
+          <p className="mt-3 text-xs">
+            <TextLink href="/teknik-seo/gorevler">Tüm görevler →</TextLink>
+          </p>
+        </Card>
+      </div>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card title="Kurulum adımları" description={`${doneCount} / ${steps.length} tamamlandı`}>
@@ -180,7 +251,7 @@ export default async function OverviewPage() {
           </dl>
           {actor.role === "ADMIN" ? (
             <p className="mt-4 text-[13px]">
-              <TextLink href="/ayarlar/bakiye">Bakiye ve maliyet →</TextLink>
+              <TextLink href="/api-control-center/butce">Bütçe ve maliyet →</TextLink>
             </p>
           ) : null}
         </Card>

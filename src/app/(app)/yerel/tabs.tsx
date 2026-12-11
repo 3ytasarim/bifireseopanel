@@ -4,6 +4,8 @@ import { cn } from "@/components/ui/primitives";
 const TABS = [
   { key: "harita", label: "Harita sıralaması", href: "/yerel" },
   { key: "profil", label: "İşletme profili ve yorumlar", href: "/yerel/isletme-profili" },
+  { key: "kayitlar", label: "Diğer kayıtlar", href: "/yerel/kayitlar" },
+  { key: "anilmalar", label: "Web'de anılmalar", href: "/yerel/anilmalar" },
 ] as const;
 
 export function LocalTabs({ active }: { active: (typeof TABS)[number]["key"] }) {

@@ -10,7 +10,6 @@ import { prisma } from "@/lib/db";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { getProject } from "@/lib/project";
 import { pageClicks } from "@/lib/services/google-stats";
-import { pageLeads } from "@/lib/services/crm-view";
 import { filterQuery, inboundCounts, PAGE_SIZE, pageWhere, parsePageFilter } from "@/lib/services/pages-query";
 import { PAGE_TYPE_LABEL } from "@/lib/site/url";
 import { syncInventoryNow } from "../ayarlar/actions";
@@ -36,7 +35,7 @@ export default async function PagesPage({ searchParams }: { searchParams: Promis
     prisma.integration.findUnique({ where: { projectId_kind: { projectId: project.id, kind: "SITE" } }, select: { lastSyncAt: true, config: true, status: true, lastError: true } }),
     prisma.crawlRun.findFirst({ where: { projectId: project.id, status: "DONE" }, orderBy: { startedAt: "desc" }, select: { finishedAt: true } }),
   ]);
-  const [inbound, clicks, leads] = await Promise.all([inboundCounts(project.id, rows.map((r) => r.url)), pageClicks(project.id, rows.map((r) => r.url)), pageLeads(project.id, rows.map((r) => r.path))]);
+  const [inbound, clicks] = await Promise.all([inboundCounts(project.id, rows.map((r) => r.url)), pageClicks(project.id, rows.map((r) => r.url))]);
   const typeCount = new Map(byType.map((r) => [r.type, r._count]));
   const statusCount = new Map(byStatus.map((r) => [r.status, r._count]));
   const published = statusCount.get("PUBLISHED") ?? 0;
@@ -120,7 +119,7 @@ export default async function PagesPage({ searchParams }: { searchParams: Promis
               {total.toLocaleString("tr-TR")} sayfa{total > PAGE_SIZE ? ` · ${f.page}/${pages}. sayfa` : ""}
             </p>
             <DataTable
-              head={["Adres", "Tür", "Başlık", "No", "Durum", "Tıklama (28 g)", "Talep (28 g)", "Gelen iç bağlantı", "Son değişiklik"]}
+              head={["Adres", "Tür", "Başlık", "No", "Durum", "Tıklama (28 g)", "Gelen iç bağlantı", "Son değişiklik"]}
               empty="Bu filtreyle sayfa yok."
               rows={rows.map((p) => [
                 <Link key="u" href={`/sayfalar/${p.id}`} className="font-semibold break-all text-accent-ink underline-offset-4 hover:underline">
@@ -131,7 +130,6 @@ export default async function PagesPage({ searchParams }: { searchParams: Promis
                 <span key="n" className="tabular">{p.guideNo ?? "—"}</span>,
                 <Badge key="s" tone={STATUS_VIEW[p.status][1]}>{STATUS_VIEW[p.status][0]}</Badge>,
                 <span key="c" className="tabular" title={clicks ? `${clicks.get(p.url)?.impressions ?? 0} gösterim` : undefined}>{clicks ? (clicks.get(p.url)?.clicks ?? 0).toLocaleString("tr-TR") : <span className="text-muted">—</span>}</span>,
-                <span key="l" className="tabular" title={leads ? "Bifire CRM: bu sayfadaki formlardan gelen talep (son 28 tamamlanmış gün)" : "CRM bağlı değil"}>{leads ? (leads.get(p.path) ?? 0).toLocaleString("tr-TR") : <span className="text-muted">—</span>}</span>,
                 <span key="i" className="tabular">{lastCrawl ? (inbound.get(p.url) ?? 0) : <span className="text-muted">taranmadı</span>}</span>,
                 <span key="d" className="whitespace-nowrap text-muted">{fmtDate(p.lastChangedAt ?? p.firstSeenAt)}</span>,
               ])}

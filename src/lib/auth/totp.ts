@@ -51,12 +51,27 @@ export function hotp(secret: string, counter: number): string {
   return code.toString().padStart(6, "0");
 }
 
-/** ±1 adım (30 sn) saat kaymasına izin verir. */
-export function verifyTotp(secret: string, token: string, now = Date.now()): boolean {
+export const totpStep = (now = Date.now()) => Math.floor(now / 1000 / 30);
+
+/**
+ * Kodun eşleştiği adım (±1 adım = 30 sn saat kayması). `lastStep` verilirse o adım ve öncesi reddedilir:
+ * aynı kod ikinci kez kullanılamaz. Eşleşme yoksa null.
+ */
+export function matchTotp(secret: string, token: string, lastStep: number | null = null, now = Date.now()): number | null {
   const t = token.replace(/\s+/g, "");
-  if (!/^\d{6}$/.test(t)) return false;
-  const counter = Math.floor(now / 1000 / 30);
-  return [-1, 0, 1].some((d) => hotp(secret, counter + d) === t);
+  if (!/^\d{6}$/.test(t)) return null;
+  const counter = totpStep(now);
+  for (const d of [-1, 0, 1]) {
+    const step = counter + d;
+    if (lastStep !== null && step <= lastStep) continue;
+    if (hotp(secret, step) === t) return step;
+  }
+  return null;
+}
+
+/** ±1 adım (30 sn) saat kaymasına izin verir. Tekrar koruması gerekiyorsa `matchTotp` + `consumeTotp` kullanın. */
+export function verifyTotp(secret: string, token: string, now = Date.now()): boolean {
+  return matchTotp(secret, token, null, now) !== null;
 }
 
 export function otpauthUrl(secret: string, account: string, issuer = "Bifire SEO-GEO"): string {

@@ -6,7 +6,7 @@ import type { AlertSettings, BalanceSettings, MeasurementSettings } from "@/lib/
 import { cn } from "@/components/ui/primitives";
 import { RevealBox } from "@/components/ui/action-form";
 import { Field, FormMessage, inputClass, SelectField, SubmitButton } from "@/components/ui/form";
-import { inviteUser, saveAlertSettings, saveBalanceSettings, saveMeasurement } from "./actions";
+import { addLocation, inviteUser, saveAlertSettings, saveBalanceSettings, saveMeasurement } from "./actions";
 
 export function MeasurementForm({ value }: { value: MeasurementSettings }) {
   const [state, action] = useActionState(saveMeasurement, initialState);
@@ -142,5 +142,35 @@ function TextAreaField({ label, name, error, help, ...rest }: React.TextareaHTML
         </p>
       ) : null}
     </div>
+  );
+}
+
+export function LocationForm() {
+  const [state, action] = useActionState(addLocation, initialState);
+  const e = state.errors ?? {};
+  const v = state.values;
+  return (
+    <form action={action} className="flex flex-col gap-4">
+      <FormMessage state={state} />
+      <div className="grid gap-4 sm:grid-cols-4">
+        <Field label="Ad" name="label" placeholder="ör. Ataşehir" defaultValue={v?.label} error={e.label} />
+        <Field label="Enlem" name="lat" inputMode="decimal" placeholder="40.9923" defaultValue={v?.lat} error={e.lat} />
+        <Field label="Boylam" name="lng" inputMode="decimal" placeholder="29.1244" defaultValue={v?.lng} error={e.lng} />
+        <Field label="Harita yakınlığı (zoom)" name="zoom" inputMode="numeric" defaultValue={v?.zoom ?? "13"} error={e.zoom} help="13 ≈ ilçe" />
+      </div>
+      <div className="flex flex-wrap gap-6">
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" name="organic" defaultChecked={v ? v.organic === "on" : true} className="size-5 accent-[var(--accent)]" />
+          Organik arama (mobil + masaüstü)
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" name="maps" defaultChecked={v ? v.maps === "on" : true} className="size-5 accent-[var(--accent)]" />
+          Harita araması
+        </label>
+      </div>
+      <div>
+        <SubmitButton pendingText="Ekleniyor…">Konum ekle</SubmitButton>
+      </div>
+    </form>
   );
 }

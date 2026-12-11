@@ -6,6 +6,7 @@ const TABS = [
   { key: "backlink", label: "Backlink", href: "/rakipler/backlink" },
   { key: "firsatlar", label: "Bağlantı fırsatları", href: "/rakipler/firsatlar" },
   { key: "kelime", label: "Kelime fırsatları", href: "/rakipler/kelime-firsatlari" },
+  { key: "kesif", label: "Organik rakip keşfi", href: "/rakipler/kesif" },
 ] as const;
 
 export function CompetitorTabs({ active }: { active: (typeof TABS)[number]["key"] }) {

@@ -51,7 +51,7 @@ Oturum çerezi `sgeo_session`: `HttpOnly`, `SameSite=Lax`, `APP_URL` https ise `
 
 Yöntem: geçici `VIEWER` kullanıcısı (QA, testten sonra silindi) gerçek giriş eylemiyle oturum açtı. Ardından derlemenin `server-reference-manifest.json` dosyasındaki **tüm** `(app)` sunucu eylemleri, arayüz hiç kullanılmadan doğrudan HTTP ile (`Next-Action` başlığı) çağrıldı. Kimlik bağlamalı eylemler (`updatePrompt`, `updateKeyword`, `updateCompetitor`, `updateTask`) doğru imzayla yeniden denendi.
 
-- Kişisel eylemler kapsam dışıdır, çünkü her kullanıcı kendisi için çalıştırabilmelidir: 2FA kur/onayla/kapat, diğer oturumları kapat, tema.
+- Kişisel eylemler kapsam dışıdır, çünkü her kullanıcı kendisi için çalıştırabilmelidir: 2FA kur/onayla/kapat/anahtarı yenile, diğer oturumları kapat, tema.
 - **Sonuç: 76 eylemin 76'sı reddedildi** ("Bu işlem için yetkiniz yok.").
 - Salt okur kullanıcının veritabanındaki tek izi iki `login` denetim kaydı oldu; hiçbir veri değişmedi.
 - Kod düzeyinde: her proje eylemi önce `assertAdmin()` çağırır (doğrudan ya da dosyadaki `guard()` yardımcısıyla). `assertAdmin` üretimde yöneticiden 2FA da ister.
@@ -64,7 +64,7 @@ DB tabanlı sabit pencere (`rate_limit_buckets`, tek atomik UPSERT; birden çok 
 | Ne | Sınır |
 |---|---|
 | Giriş | IP başına 20 / 15 dk + e-posta başına 10 / 15 dk |
-| 2FA doğrulama | Oturum başına 6 / 15 dk; 2FA kurulumu 10 / 15 dk |
+| 2FA doğrulama | Oturum başına 6 / 15 dk; 2FA kurulumu 10 / 15 dk; anahtar yenileme başlatma 6 / 15 dk. Kod tek kullanımlık: son kabul edilen adım `users.mfaLastStep`'te, koşullu güncellemeyle (11 Aralık, Faz 5 Adım 7) |
 | Şifre sıfırlama isteği | IP başına 5 / saat |
 | Yönetici eylemleri | Kullanıcı başına 20–120 / saat (eylem grubuna göre); rapor üret 6, genel değerlendirme 4, tarama 6, test e-postası 5 / saat |
 | Zamanlanmış işi elle çalıştır | İş başına 1 / 5 dk |
@@ -100,6 +100,7 @@ CRM ucu Adım 2'de iki taraflı test edildi (23/23): eski zaman, yanlış imza, 
 | D3 | Bilgi | Prisma CLI → `effect` ReDoS (yukarıda). | Prisma 7 yaması çıkınca `npm update prisma`. |
 | D4 | Bilgi | vitest kritik açıkları yalnız geliştirme ortamında. | vitest 5'e geçiş ayrı iş. |
 | D5 | Bilgi | Yerelde `APP_ENV=development` olduğu için yönetici 2FA'sı zorunlu değil. | Sunucu `.env`'inde `APP_ENV=production` olmalı (DEPLOY.md'de var); canlıya geçişte kontrol edilecek. |
+| D6 | Orta · **giderildi 11 Aralık** | API Control Center'ın 4 sayfası yönetici kontrolünü yalnız düzende (layout) yapıyordu. Next düzeni ve sayfayı paralel çizdiği için salt okur kullanıcı `/yetkisiz`'e yönlenirken yanıt gövdesinde sayfa içeriği de geliyordu (bağlantı tablosu, bütçe formu ve değerleri; anahtar yok). Panel canlıda olmadığından dışarı sızıntı yok. Faz 5 Adım 8 kabul testlerinde bulundu. | Her sayfa kendi `requireAdmin()`'ini çağırıyor; `tests/acceptance.test.ts` yönetici düzeni altındaki her sayfayı denetliyor. Salt okur oturumla yeniden denendi: gövdede yönetici içeriği yok. |
 
 ## Yeniden çalıştırma
 

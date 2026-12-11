@@ -25,7 +25,8 @@ export async function rankingPairs(projectId: string, opts: { at: Date; curFrom?
   const since = new Date(Math.min(opts.at.getTime(), opts.prev instanceof Date ? opts.prev.getTime() : opts.at.getTime()) - 120 * DAY);
   const [obs, competitors] = await Promise.all([
     prisma.rankObservation.findMany({
-      where: { projectId, keywordId: { in: keywords.map((k) => k.id) }, type: "ORGANIC", measuredAt: { gte: since, lte: opts.at } },
+      // Raporlar yalnız ana konumu kullanır (ek konumlar sıralama ekranında ayrı).
+      where: { projectId, keywordId: { in: keywords.map((k) => k.id) }, type: "ORGANIC", location: "", measuredAt: { gte: since, lte: opts.at } },
       select: { keywordId: true, competitorId: true, position: true, measuredAt: true, task: { select: { runId: true } } },
     }),
     prisma.competitor.findMany({ where: { projectId }, select: { id: true, name: true } }),

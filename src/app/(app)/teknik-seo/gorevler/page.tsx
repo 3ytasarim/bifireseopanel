@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ListChecks, Plus } from "lucide-react";
-import type { Prisma, TaskSource, TaskStatus } from "@prisma/client";
 import { Badge, btn, Card, cn, DataTable, EmptyState, Metric, PageHeader } from "@/components/ui/primitives";
 import { requireActor } from "@/lib/auth/guard";
 import { prisma } from "@/lib/db";
 import { fmtDate } from "@/lib/format";
 import { getProject } from "@/lib/project";
+import { taskFilter, taskWhere } from "@/lib/services/list-filters";
 import { activeUsers } from "@/lib/services/tasks";
 import { pathOf } from "@/lib/site/url";
 import { isOverdue, TASK_PRIORITY_VIEW, TASK_SOURCE_LABEL, TASK_STATUS_VIEW } from "@/lib/tasks/core";
@@ -16,14 +16,6 @@ export const metadata: Metadata = { title: "Görevler" };
 
 const PAGE_SIZE = 50;
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
-const STATUS_KEYS: Record<string, TaskStatus[] | null> = {
-  aktif: ["OPEN", "APPLIED"],
-  acik: ["OPEN"],
-  uygulandi: ["APPLIED"],
-  dogrulandi: ["VERIFIED"],
-  vazgecildi: ["DISMISSED"],
-  tumu: null,
-};
 const STATUS_TABS: [string, string][] = [
   ["aktif", "Yapılacak"],
   ["acik", "Açık"],
@@ -41,21 +33,12 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
   const isAdmin = actor.role === "ADMIN";
   const project = await getProject();
   const sp = await searchParams;
-  const statusKey = one(sp.durum) in STATUS_KEYS ? one(sp.durum) : "aktif";
-  const source = (Object.keys(TASK_SOURCE_LABEL) as TaskSource[]).includes(one(sp.kaynak) as TaskSource) ? (one(sp.kaynak) as TaskSource) : null;
-  const assignee = /^[0-9a-f-]{36}$/i.test(one(sp.sorumlu)) ? one(sp.sorumlu) : null;
-  const overdueOnly = one(sp.gecikmis) === "1";
+  const filter = taskFilter(sp);
+  const { statusKey, source, assignee, overdueOnly } = filter;
   const pageNo = Math.max(1, Number.parseInt(one(sp.s), 10) || 1);
   const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00.000Z");
 
-  const statuses = STATUS_KEYS[statusKey];
-  const where: Prisma.TaskWhereInput = {
-    projectId: project.id,
-    ...(statuses ? { status: { in: statuses } } : {}),
-    ...(source ? { source } : {}),
-    ...(assignee ? { assigneeId: assignee } : {}),
-    ...(overdueOnly ? { status: "OPEN", dueDate: { lt: today } } : {}),
-  };
+  const where = taskWhere(project.id, filter, today);
   const [counts, overdue, verified30, total, tasks, users] = await Promise.all([
     prisma.task.groupBy({ by: ["status"], where: { projectId: project.id }, _count: true }),
     prisma.task.count({ where: { projectId: project.id, status: "OPEN", dueDate: { lt: today } } }),
@@ -89,11 +72,16 @@ export default async function TasksPage({ searchParams }: { searchParams: Promis
         title="Teknik SEO & Görevler"
         description="Bulgular göreve dönüşür: Açık → Uygulandı → Doğrulandı. Tarama sorunları yeniden ölçümle, uyarılar günlük kontrolle kendiliğinden doğrulanır; kelime ve elle açılan görevleri siz doğrularsınız."
         actions={
-          isAdmin ? (
-            <Link href="/teknik-seo/gorevler/yeni" className={cn(btn.base, btn.accent)}>
-              <Plus aria-hidden className="size-4" /> Yeni görev
-            </Link>
-          ) : null
+          <div className="flex flex-wrap gap-2">
+            <a href={q({}).replace("/teknik-seo/gorevler", "/teknik-seo/gorevler/disa-aktar")} className={cn(btn.base, btn.secondary)}>
+              CSV indir
+            </a>
+            {isAdmin ? (
+              <Link href="/teknik-seo/gorevler/yeni" className={cn(btn.base, btn.accent)}>
+                <Plus aria-hidden className="size-4" /> Yeni görev
+              </Link>
+            ) : null}
+          </div>
         }
       />
       <TechTabs active="gorevler" counts={{ tasks: (byStatus.get("OPEN") ?? 0) + (byStatus.get("APPLIED") ?? 0) }} />

@@ -16,7 +16,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <a href="#icerik" className="sr-only z-[60] rounded-lg bg-surface px-4 py-2 font-semibold focus:not-sr-only focus:fixed focus:top-3 focus:left-3">
         İçeriğe geç
       </a>
-      <Sidebar user={{ name: user.name, roleLabel: ROLE_LABEL[user.role] }} logoutAction={logout} />
+      <Sidebar user={{ name: user.name, roleLabel: ROLE_LABEL[user.role], isAdmin: user.role === "ADMIN" }} logoutAction={logout} />
       <main id="icerik" className="min-w-0 lg:pl-[272px]">
         <div className="mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">{children}</div>
       </main>

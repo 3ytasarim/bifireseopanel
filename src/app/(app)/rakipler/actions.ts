@@ -13,6 +13,9 @@ import { z } from "@/lib/zod";
 import { requestBacklinksNow } from "@/lib/services/backlinks";
 import { addOpportunityKeyword, addOpportunityPlan, requestLabsNow } from "@/lib/services/labs";
 import { DataForSeoNotConfigured, RunRefused } from "@/lib/services/serp";
+import { ANALYSIS_LABEL, requestAnalysis } from "@/lib/services/analysis-runs";
+import { EndpointDisabled } from "@/lib/services/dataforseo-client";
+import type { AnalysisKind } from "@prisma/client";
 
 const COMPETITOR_MAX = 30;
 
@@ -162,6 +165,27 @@ export async function labsNow(_: ActionState): Promise<ActionState> {
   }
 }
 
+/** Tek istekli ücretli analiz (Labs rakip keşfi / ortak kelimeler / marka anılmaları). Onay ekranda istenir. */
+export async function analysisNow(kind: AnalysisKind, _: ActionState, fd?: FormData): Promise<ActionState> {
+  try {
+    const { actor, project } = await guard(20);
+    const competitorId = kind === "DOMAIN_INTERSECTION" ? String(fd?.get("competitorId") ?? "") : undefined;
+    let run;
+    try {
+      run = await requestAnalysis(project.id, kind, actor.id, competitorId || undefined);
+    } catch (e) {
+      if (e instanceof RunRefused || e instanceof DataForSeoNotConfigured || e instanceof EndpointDisabled) throw new RuleError(e.message);
+      throw e;
+    }
+    await audit({ actorId: actor.id, action: "analysis_now", entityType: "analysis_run", entityId: run.id, summary: `${ANALYSIS_LABEL[kind]} (tahmini ${Number(run.estimatedUsd).toFixed(4)} USD)` });
+    revalidatePath("/rakipler", "layout");
+    revalidatePath("/yerel", "layout");
+    return { ok: true, message: `Başladı, tahmini en fazla ${Number(run.estimatedUsd).toFixed(4)} USD. Bir dakika içinde biter; sayfayı yenileyin.` };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
 export async function addOpportunityToKeywords(id: string, _: ActionState): Promise<ActionState> {
   try {
     const { actor, project } = await guard();
@@ -181,7 +205,7 @@ export async function addOpportunityToPlan(id: string, _: ActionState): Promise<
     const r = await addOpportunityPlan(project.id, id);
     await audit({ actorId: actor.id, action: "opportunity_plan", entityType: "keyword_opportunity", entityId: id, summary: r.added ? `İçerik takvimine no ${r.no}` : `Takvimde zaten var (no ${r.no})` });
     revalidatePath("/rakipler/kelime-firsatlari");
-    revalidatePath("/sayfalar/takvim");
+    revalidatePath("/icerik", "layout");
     return { ok: true, message: r.added ? `Takvime ${r.no} numarayla eklendi.` : `Takvimde zaten var (no ${r.no}).` };
   } catch (e) {
     return failure(e);

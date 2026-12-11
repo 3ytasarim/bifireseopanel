@@ -1,18 +1,20 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { z } from "@/lib/zod";
 import type { IntegrationKind, Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { adminMfaRequired, env } from "@/lib/env";
 import { audit } from "@/lib/audit";
-import { decrypt, encrypt } from "@/lib/crypto";
+import { encrypt } from "@/lib/crypto";
 import { failure, fieldErrors, formObject, type ActionState } from "@/lib/action";
 import { assertAdmin } from "@/lib/auth/guard";
 import { ForbiddenError } from "@/lib/auth/permissions";
 import { getCurrentUser, getSession, revokeAllSessions } from "@/lib/auth/session";
-import { generateTotpSecret, verifyTotp } from "@/lib/auth/totp";
+import { consumeTotp, matchPendingTotp } from "@/lib/auth/mfa";
+import { generateTotpSecret } from "@/lib/auth/totp";
 import { issueAuthToken } from "@/lib/auth/tokens";
 import { RuleError } from "@/lib/errors";
 import { integrationDef, secretKey } from "@/lib/integrations/catalog";
@@ -28,19 +30,18 @@ import { BingNotConfigured, connectBing } from "@/lib/services/bing";
 import { BingError } from "@/lib/providers/bing";
 import { importPlanRows } from "@/lib/services/content-plan";
 import { siteBaseUrl } from "@/lib/services/inventory";
-import { CrmNotConfigured, crmOrigin, testCrm } from "@/lib/services/crm";
-import { CrmError } from "@/lib/providers/crm";
 import { normalizeLinkTarget, parsePlanCsv } from "@/lib/site/plan-csv";
 import { fetchSiteExport, SiteError } from "@/lib/providers/site";
 import { GoogleError, listGa4KeyEvents, listGscSites, parseServiceAccount, runPagespeed } from "@/lib/providers/google";
 import { loadServiceAccount, SERVICE_ACCOUNT_KEY } from "@/lib/services/google";
 import { randomBytes } from "node:crypto";
-import { putSetting } from "@/lib/settings";
+import { getSetting, putSetting } from "@/lib/settings";
+import { LOCATION_PRESETS, MAX_EXTRA_LOCATIONS, locationKey, locationSchema, type ExtraLocation } from "@/lib/serp/locations";
 import { openaiSchema } from "@/lib/settings-schema";
 import { verifyOpenAi } from "@/lib/services/prompt-generation";
 import { THEME_COOKIE } from "@/lib/theme";
 
-const KINDS = ["SITE", "CRM", "GSC", "GA4", "PAGESPEED", "BING", "DATAFORSEO", "SMTP", "OPENAI"] as const;
+const KINDS = ["SITE", "GSC", "GA4", "PAGESPEED", "BING", "DATAFORSEO", "SMTP", "OPENAI"] as const;
 const kindSchema = z.enum(KINDS);
 
 // ───────────────────────────── Entegrasyonlar ─────────────────────────────
@@ -66,12 +67,7 @@ export async function saveIntegrationSecrets(kindRaw: string, _: ActionState, fd
       }
       if (raw.length > 500) errors[f.name] = "Değer çok uzun.";
       else if (kind === "SITE" && raw.length < 32) errors[f.name] = "Sır en az 32 karakter olmalı (sitedeki kuralla aynı).";
-      else if (kind === "CRM" && f.name === "hmacSecret" && raw.length < 32) errors[f.name] = "Sır en az 32 karakter olmalı (CRM'deki kuralla aynı).";
-      else if (kind === "CRM" && f.name === "baseUrl") {
-        const origin = crmOrigin(raw);
-        if (!origin) errors[f.name] = "Geçerli bir https adresi yazın (ör. https://crm.bifiresomine.com).";
-        else updates.push({ key, value: origin });
-      } else updates.push({ key, value: raw });
+      else updates.push({ key, value: raw });
     }
     if (Object.keys(errors).length) return { ok: false, message: "Eksik alanları doldurun.", errors };
     if (updates.length === 0) return { ok: true, message: "Değişiklik yok; mevcut bilgiler korunuyor." };
@@ -86,10 +82,6 @@ export async function saveIntegrationSecrets(kindRaw: string, _: ActionState, fd
     revalidatePath("/ayarlar/entegrasyonlar");
     if (def.verifyOnSave && kind === "DATAFORSEO") return await verifyDataForSeo(project.id, actor.id);
     if (def.verifyOnSave && kind === "OPENAI") return await verifyOpenAiAction(project.id, actor.id);
-    if (def.verifyOnSave && kind === "CRM") {
-      const has = await Promise.all(def.fields.map((f) => getSecretValue(project.id, secretKey(kind, f.name))));
-      if (has.every(Boolean)) return await verifyCrm(project.id, actor.id);
-    }
     return { ok: true, message: def.testable ? "Kaydedildi (şifreli). Şimdi \"Bağlantıyı test et\" ile doğrulayın." : "Kaydedildi (şifreli). Bağlantı testi bu kaynağın fazında eklenecek." };
   } catch (e) {
     return failure(e);
@@ -116,34 +108,16 @@ export async function testIntegration(kindRaw: string, _: ActionState): Promise<
   try {
     const actor = await assertAdmin();
     const kind = kindSchema.parse(kindRaw);
-    if (kind !== "DATAFORSEO" && kind !== "SITE" && kind !== "BING" && kind !== "OPENAI" && kind !== "CRM") throw new RuleError("Bu kaynak için bağlantı testi henüz yok.");
+    if (kind !== "DATAFORSEO" && kind !== "SITE" && kind !== "BING" && kind !== "OPENAI") throw new RuleError("Bu kaynak için bağlantı testi henüz yok.");
     const rl = await rateLimit(`test:${kind}:${actor.id}`, 10, 3600);
     if (!rl.ok) throw new RuleError("Çok sık test edildi. Bir saat sonra tekrar deneyin.");
     const project = await getProject();
     if (kind === "SITE") return await testSite(project, actor.id);
     if (kind === "BING") return await testBing(project.id, actor.id);
     if (kind === "OPENAI") return await verifyOpenAiAction(project.id, actor.id);
-    if (kind === "CRM") return await verifyCrm(project.id, actor.id);
     return await verifyDataForSeo(project.id, actor.id);
   } catch (e) {
     return failure(e);
-  }
-}
-
-/** CRM özet ucunu dener (son 7 gün, yazmaz); başarılıysa ilk 35 günlük çekimi sıraya alır. */
-async function verifyCrm(projectId: string, actorId: string): Promise<ActionState> {
-  try {
-    const r = await testCrm(projectId);
-    const pending = await prisma.job.findFirst({ where: { projectId, type: "crm.summary", status: { in: ["PENDING", "PROCESSING", "RETRY"] } }, select: { id: true } });
-    if (!pending) await enqueue({ type: "crm.summary", projectId, createdById: actorId, maxAttempts: 2 });
-    await audit({ actorId, action: "integration_tested", entityType: "integration", entityId: "CRM", summary: `Başarılı: son 7 günde ${r.leads} talep` });
-    revalidatePath("/ayarlar/entegrasyonlar");
-    return { ok: true, message: `CRM bağlı: son 7 günde ${r.leads} talep görünüyor. Son 35 günün çekimi sıraya alındı; birkaç dakika içinde Genel Bakış ve Sayfalar'da görünür.` };
-  } catch (e) {
-    if (!(e instanceof CrmError || e instanceof CrmNotConfigured)) throw e;
-    await audit({ actorId, action: "integration_tested", entityType: "integration", entityId: "CRM", summary: `Hata: ${e.message}` });
-    revalidatePath("/ayarlar/entegrasyonlar");
-    return { ok: false, message: e.message };
   }
 }
 
@@ -179,7 +153,7 @@ async function verifyDataForSeo(projectId: string, actorId: string): Promise<Act
   const r = await checkDataForSeoAccount(projectId);
   await audit({ actorId, action: "integration_tested", entityType: "integration", entityId: "DATAFORSEO", summary: r.ok ? `Başarılı: bakiye ${r.balanceUsd.toFixed(2)} USD` : `Hata: ${r.error}` });
   revalidatePath("/ayarlar/entegrasyonlar");
-  revalidatePath("/ayarlar/bakiye");
+  revalidatePath("/api-control-center", "layout");
   revalidatePath("/");
   if (!r.ok) return { ok: false, message: `Kaydedildi ama doğrulanamadı: ${r.error}` };
   const { pausePaidBelowUsd, schedules } = await dataForSeoActivation(projectId);
@@ -227,7 +201,6 @@ async function testSite(project: { id: string; siteUrl: string }, actorId: strin
 
 const SHARED_SECRET_NOTE = {
   SITE: { who: "Site", message: "Yeni sır kaydedildi. Sitenin sunucusundaki .env dosyasına SEO_EXPORT_HMAC_SECRET=<bu değer> ve SEO_EXPORT_ENABLED=true yazıp siteyi yeniden başlatın (pm2 restart --update-env). Eski sır artık geçersiz." },
-  CRM: { who: "CRM", message: "Yeni sır kaydedildi. CRM sunucusundaki .env dosyasına SEO_SUMMARY_SECRET=<bu değer> ve SEO_SUMMARY_ENABLED=true yazıp CRM'i yeniden başlatın (pm2 restart --update-env). Eski sır artık geçersiz." },
 } as const;
 
 /** Yeni paylaşılan sır üretir, şifreli kaydeder ve YALNIZ BİR KEZ gösterir (karşı sunucunun .env dosyasına yapıştırılacak). */
@@ -252,27 +225,6 @@ async function generateSharedSecret(kind: keyof typeof SHARED_SECRET_NOTE): Prom
 
 export async function generateSiteSecret(_: ActionState): Promise<ActionState> {
   return generateSharedSecret("SITE");
-}
-
-export async function generateCrmSecret(_: ActionState): Promise<ActionState> {
-  return generateSharedSecret("CRM");
-}
-
-/** CRM talep özetini hemen kuyruğa alır (ücretsiz). */
-export async function syncCrmNow(_: ActionState): Promise<ActionState> {
-  try {
-    const actor = await assertAdmin();
-    const project = await getProject();
-    const rl = await rateLimit(`crm-sync:${actor.id}`, 20, 3600);
-    if (!rl.ok) throw new RuleError("Çok sık istendi. Biraz sonra tekrar deneyin.");
-    const pending = await prisma.job.findFirst({ where: { projectId: project.id, type: "crm.summary", status: { in: ["PENDING", "PROCESSING", "RETRY"] } }, select: { id: true } });
-    if (pending) return { ok: true, message: "CRM çekimi zaten sırada veya çalışıyor." };
-    await enqueue({ type: "crm.summary", projectId: project.id, createdById: actor.id, maxAttempts: 2 });
-    await audit({ actorId: actor.id, action: "job_run_manual", entityType: "job", entityId: "crm.summary", summary: "CRM talep özeti elle başlatıldı" });
-    return { ok: true, message: "Sıraya alındı; birkaç dakika içinde güncellenir." };
-  } catch (e) {
-    return failure(e);
-  }
 }
 
 const siteAddressSchema = z.object({ baseUrl: z.string().trim().max(200) });
@@ -368,6 +320,76 @@ export async function saveMeasurement(_: ActionState, fd: FormData): Promise<Act
   }
 }
 
+// ───────────────────────────── Ek ölçüm konumları ─────────────────────────────
+
+async function writeLocations(projectId: string, actorId: string, list: ExtraLocation[], summary: string) {
+  await putSetting(projectId, "locations", { list }, actorId);
+  await audit({ actorId, action: "settings_updated", entityType: "setting", entityId: "locations", after: { list }, summary });
+  revalidatePath("/ayarlar/olcum");
+  revalidatePath("/anahtar-kelimeler", "layout");
+}
+
+const locationInput = locationSchema.omit({ key: true, active: true });
+
+export async function addLocation(_: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const actor = await assertAdmin();
+    const project = await getProject();
+    const o = formObject(fd);
+    const parsed = locationInput.safeParse({ ...o, organic: fd.get("organic") === "on", maps: fd.get("maps") === "on" });
+    if (!parsed.success) return { ok: false, message: "Alanları kontrol edin.", errors: fieldErrors(parsed.error), values: o };
+    if (!parsed.data.organic && !parsed.data.maps) return { ok: false, message: "Organik ya da harita aramasından en az birini seçin.", values: o };
+    const cur = await getSetting(project.id, "locations");
+    if (cur.list.length >= MAX_EXTRA_LOCATIONS) throw new RuleError(`En fazla ${MAX_EXTRA_LOCATIONS} ek konum eklenebilir.`);
+    if (cur.list.some((l) => l.label.toLocaleLowerCase("tr-TR") === parsed.data.label.toLocaleLowerCase("tr-TR"))) return { ok: false, message: "Bu adla bir konum zaten var.", errors: { label: "Ad zaten kullanılıyor." }, values: o };
+    const loc: ExtraLocation = { ...parsed.data, key: locationKey(parsed.data.label, cur.list.map((l) => l.key)), active: true };
+    await writeLocations(project.id, actor.id, [...cur.list, loc], `Ek konum eklendi: ${loc.label}`);
+    return { ok: true, message: `${loc.label} eklendi. Sonraki haftalık ölçümden itibaren ölçülür.` };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+export async function addPresetLocation(label: string, _: ActionState): Promise<ActionState> {
+  try {
+    const actor = await assertAdmin();
+    const project = await getProject();
+    const preset = LOCATION_PRESETS.find((p) => p.label === label);
+    if (!preset) throw new RuleError("Hazır konum bulunamadı.");
+    const cur = await getSetting(project.id, "locations");
+    if (cur.list.length >= MAX_EXTRA_LOCATIONS) throw new RuleError(`En fazla ${MAX_EXTRA_LOCATIONS} ek konum eklenebilir.`);
+    if (cur.list.some((l) => l.label === preset.label)) return { ok: true, message: `${preset.label} zaten ekli.` };
+    const loc: ExtraLocation = { ...preset, key: locationKey(preset.label, cur.list.map((l) => l.key)), organic: true, maps: true, active: true };
+    await writeLocations(project.id, actor.id, [...cur.list, loc], `Ek konum eklendi: ${loc.label}`);
+    return { ok: true, message: `${loc.label} eklendi (organik + harita).` };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+export async function updateLocation(key: string, change: "toggle" | "organic" | "maps" | "delete", _: ActionState): Promise<ActionState> {
+  try {
+    const actor = await assertAdmin();
+    const project = await getProject();
+    const cur = await getSetting(project.id, "locations");
+    const loc = cur.list.find((l) => l.key === key);
+    if (!loc) throw new RuleError("Konum bulunamadı.");
+    if (change === "delete") {
+      await writeLocations(project.id, actor.id, cur.list.filter((l) => l.key !== key), `Ek konum silindi: ${loc.label}`);
+      return { ok: true, message: `${loc.label} silindi. Geçmiş ölçümleri kelime ayrıntısında kalır.` };
+    }
+    const next = { ...loc };
+    if (change === "toggle") next.active = !loc.active;
+    if (change === "organic") next.organic = !loc.organic;
+    if (change === "maps") next.maps = !loc.maps;
+    if (!next.organic && !next.maps) throw new RuleError("Organik ya da haritadan en az biri açık kalmalı; konumu durdurmak için pasife alın.");
+    await writeLocations(project.id, actor.id, cur.list.map((l) => (l.key === key ? next : l)), `Ek konum güncellendi: ${loc.label}`);
+    return { ok: true, message: `${loc.label} güncellendi.` };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
 export async function saveBalanceSettings(_: ActionState, fd: FormData): Promise<ActionState> {
   try {
     const actor = await assertAdmin();
@@ -380,7 +402,7 @@ export async function saveBalanceSettings(_: ActionState, fd: FormData): Promise
       throw e;
     }
     await audit({ actorId: actor.id, action: "settings_updated", entityType: "setting", entityId: "balance", after: value });
-    revalidatePath("/ayarlar/bakiye");
+    revalidatePath("/api-control-center", "layout");
     revalidatePath("/");
     return { ok: true, message: "Bakiye eşikleri kaydedildi." };
   } catch (e) {
@@ -397,7 +419,7 @@ export async function toggleSchedule(id: string, _: ActionState): Promise<Action
     if (!s) throw new RuleError("Zamanlayıcı bulunamadı.");
     await prisma.schedule.update({ where: { id }, data: { enabled: !s.enabled } });
     await audit({ actorId: actor.id, action: s.enabled ? "schedule_disabled" : "schedule_enabled", entityType: "schedule", entityId: id, summary: s.label });
-    revalidatePath("/ayarlar/zamanlayicilar");
+    revalidatePath("/api-control-center", "layout");
     return { ok: true, message: s.enabled ? "Durduruldu." : "Etkinleştirildi." };
   } catch (e) {
     return failure(e);
@@ -415,7 +437,7 @@ export async function runScheduleNow(id: string, _: ActionState): Promise<Action
     if (open > 0) throw new RuleError("Bu işin önceki çalıştırması hâlâ sırada.");
     await enqueue({ type: s.jobType, projectId: s.projectId, scheduleId: s.id, paid: s.paid, createdById: actor.id });
     await audit({ actorId: actor.id, action: "job_run_manual", entityType: "schedule", entityId: id, summary: s.label });
-    revalidatePath("/ayarlar/zamanlayicilar");
+    revalidatePath("/api-control-center", "layout");
     return { ok: true, message: "Kuyruğa alındı. Arka plan işçisi çalışıyorsa birkaç saniye içinde işlenir." };
   } catch (e) {
     return failure(e);
@@ -513,7 +535,7 @@ export async function resetUserMfa(userId: string, _: ActionState): Promise<Acti
   try {
     const actor = await assertAdmin();
     if (userId === actor.id) throw new RuleError("Kendi 2FA ayarınızı Hesabım sayfasından yönetin.");
-    await prisma.user.update({ where: { id: userId }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaPendingSecretEnc: null } });
+    await prisma.user.update({ where: { id: userId }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaPendingSecretEnc: null, mfaLastStep: null } });
     await revokeAllSessions(userId);
     await audit({ actorId: actor.id, action: "user_mfa_reset", entityType: "user", entityId: userId });
     revalidatePath("/ayarlar/kullanicilar");
@@ -544,21 +566,64 @@ export async function startMfaSetup(_: ActionState): Promise<ActionState> {
   }
 }
 
+/**
+ * Bekleyen anahtarı onaylar: ilk kurulumda 2FA'yı açar, 2FA açıkken anahtarı değiştirir (yenileme).
+ * Onaydan sonra eski anahtar silinir; bu cihaz dışındaki oturumlar kapanır.
+ */
 export async function confirmMfa(_: ActionState, fd: FormData): Promise<ActionState> {
+  let rotated = false;
   try {
     const user = await currentOrThrow();
     const rl = await rateLimit(`mfa-setup:${user.id}`, 10, 900);
     if (!rl.ok) throw new RuleError("Çok fazla deneme. 15 dakika sonra tekrar deneyin.");
-    const row = await prisma.user.findUnique({ where: { id: user.id }, select: { mfaPendingSecretEnc: true } });
-    if (!row?.mfaPendingSecretEnc) throw new RuleError("Önce kurulumu başlatın.");
-    const secret = decrypt(row.mfaPendingSecretEnc, env().DATA_ENCRYPTION_KEY);
-    if (!verifyTotp(secret, String(fd.get("code") ?? ""))) return { ok: false, errors: { code: "Kod hatalı ya da süresi geçmiş. Uygulamadaki güncel kodu girin." } };
-    await prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: true, mfaSecretEnc: row.mfaPendingSecretEnc, mfaPendingSecretEnc: null } });
+    const hit = await matchPendingTotp(user.id, String(fd.get("code") ?? ""));
+    if (!hit) {
+      const pending = await prisma.user.count({ where: { id: user.id, mfaPendingSecretEnc: { not: null } } });
+      if (!pending) throw new RuleError("Önce kurulumu başlatın.");
+      return { ok: false, errors: { code: "Kod hatalı ya da süresi geçmiş. Uygulamadaki yeni hesabın güncel kodunu girin." } };
+    }
+    rotated = user.mfaEnabled;
+    // Koşullu güncelleme: bekleyen anahtar arada değiştiyse (başka sekmede yeniden başlatıldıysa) onaylanmaz.
+    const r = await prisma.user.updateMany({
+      where: { id: user.id, mfaPendingSecretEnc: hit.secretEnc },
+      data: { mfaEnabled: true, mfaSecretEnc: hit.secretEnc, mfaPendingSecretEnc: null, mfaLastStep: hit.lastStep },
+    });
+    if (r.count !== 1) throw new RuleError("Kurulum başka bir sekmede değişti. Sayfayı yenileyip tekrar deneyin.");
     const session = await getSession();
     await revokeAllSessions(user.id, session?.id);
-    await audit({ actorId: user.id, action: "mfa_enabled", entityType: "user", entityId: user.id });
+    await audit({ actorId: user.id, action: rotated ? "mfa_rotated" : "mfa_enabled", entityType: "user", entityId: user.id });
     revalidatePath("/", "layout");
-    return { ok: true, message: "İki adımlı doğrulama açıldı. Diğer cihazlardaki oturumlar kapatıldı." };
+  } catch (e) {
+    return failure(e);
+  }
+  // Onay formu yerini 2FA ayarlarına bırakır (form durumu kaybolur); sonucu sayfa bildirimi gösterir.
+  redirect(`/ayarlar/hesabim?2fa=${rotated ? "yenilendi" : "acildi"}`);
+}
+
+/** 2FA açıkken yeni anahtar üretir; güncel kodla başlar. Onaylanana kadar eski anahtar çalışır. */
+export async function startMfaRotation(_: ActionState, fd: FormData): Promise<ActionState> {
+  try {
+    const user = await currentOrThrow();
+    if (!user.mfaEnabled) throw new RuleError("İki adımlı doğrulama kapalı; önce kurulumu yapın.");
+    const rl = await rateLimit(`mfa-rotate:${user.id}`, 6, 900);
+    if (!rl.ok) throw new RuleError("Çok fazla deneme. 15 dakika sonra tekrar deneyin.");
+    if (!(await consumeTotp(user.id, String(fd.get("code") ?? "")))) return { ok: false, errors: { code: "Kod hatalı, süresi geçmiş ya da az önce kullanıldı. Bir sonraki kodu girin." } };
+    await prisma.user.update({ where: { id: user.id }, data: { mfaPendingSecretEnc: encrypt(generateTotpSecret(), env().DATA_ENCRYPTION_KEY) } });
+    await audit({ actorId: user.id, action: "mfa_rotation_started", entityType: "user", entityId: user.id });
+    revalidatePath("/ayarlar/hesabim");
+    return { ok: true };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+/** Bekleyen kurulumu ya da yenilemeyi bırakır; kayıtlı anahtar (varsa) aynen kalır. */
+export async function cancelMfaSetup(_: ActionState): Promise<ActionState> {
+  try {
+    const user = await currentOrThrow();
+    await prisma.user.update({ where: { id: user.id }, data: { mfaPendingSecretEnc: null } });
+    revalidatePath("/ayarlar/hesabim");
+    return { ok: true, message: user.mfaEnabled ? "Yenileme bırakıldı; mevcut anahtar geçerli." : "Kurulum bırakıldı." };
   } catch (e) {
     return failure(e);
   }
@@ -568,10 +633,9 @@ export async function disableMfa(_: ActionState, fd: FormData): Promise<ActionSt
   try {
     const user = await currentOrThrow();
     if (user.role === "ADMIN" && adminMfaRequired()) throw new RuleError("Yöneticiler için iki adımlı doğrulama zorunlu; kapatılamaz.");
-    const row = await prisma.user.findUnique({ where: { id: user.id }, select: { mfaSecretEnc: true } });
-    if (!row?.mfaSecretEnc) throw new RuleError("İki adımlı doğrulama zaten kapalı.");
-    if (!verifyTotp(decrypt(row.mfaSecretEnc, env().DATA_ENCRYPTION_KEY), String(fd.get("code") ?? ""))) return { ok: false, errors: { code: "Kod hatalı." } };
-    await prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null } });
+    if (!user.mfaEnabled) throw new RuleError("İki adımlı doğrulama zaten kapalı.");
+    if (!(await consumeTotp(user.id, String(fd.get("code") ?? "")))) return { ok: false, errors: { code: "Kod hatalı, süresi geçmiş ya da az önce kullanıldı." } };
+    await prisma.user.update({ where: { id: user.id }, data: { mfaEnabled: false, mfaSecretEnc: null, mfaPendingSecretEnc: null } });
     await audit({ actorId: user.id, action: "mfa_disabled", entityType: "user", entityId: user.id });
     revalidatePath("/ayarlar/hesabim");
     return { ok: true, message: "İki adımlı doğrulama kapatıldı." };
@@ -621,7 +685,7 @@ export async function importContentPlan(_: ActionState, fd: FormData): Promise<A
     if (!rows.length) throw new RuleError("Dosyada içe aktarılacak satır yok.");
     const r = await importPlanRows(project.id, rows);
     await audit({ actorId: actor.id, action: "content_plan_import", entityType: "project", entityId: project.id, summary: `İçerik takvimi içe aktarıldı: ${r.created} yeni, ${r.updated} güncellendi` });
-    revalidatePath("/sayfalar/takvim");
+    revalidatePath("/icerik", "layout");
     return { ok: true, message: `${rows.length} satır işlendi: ${r.created} yeni, ${r.updated} güncellendi. Aşamalar site envanterinden hesaplandı.` };
   } catch (e) {
     return failure(e);

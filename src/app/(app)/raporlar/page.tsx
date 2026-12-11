@@ -90,9 +90,14 @@ export default async function ReportsPage() {
                 ) : (
                   <span key="s" className="text-warning">{r.sendError ?? "Gönderilmedi"}</span>
                 ),
-                <a key="d" href={`/raporlar/${r.id}/pdf`} className="whitespace-nowrap text-accent-ink underline-offset-4 hover:underline">
-                  PDF
-                </a>,
+                <span key="d" className="flex gap-3 whitespace-nowrap">
+                  <a href={`/raporlar/${r.id}/pdf`} className="text-accent-ink underline-offset-4 hover:underline">
+                    PDF
+                  </a>
+                  <a href={`/raporlar/${r.id}/excel`} className="text-accent-ink underline-offset-4 hover:underline">
+                    Excel
+                  </a>
+                </span>,
               ])}
             />
           ) : (

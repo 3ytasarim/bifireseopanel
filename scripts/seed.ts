@@ -6,7 +6,7 @@
  * Çalıştırma: npm run db:seed
  */
 import "dotenv/config";
-import type { ScheduleKind } from "@prisma/client";
+import type { IntegrationKind, ScheduleKind } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { INTEGRATIONS } from "@/lib/integrations/catalog";
 import { nextRunAt } from "@/lib/jobs/schedule-time";
@@ -34,19 +34,23 @@ const SCHEDULES: ScheduleSeed[] = [
   { key: "google-inspect", jobType: "google.inspect", label: "URL Denetimi (indeks durumu)", kind: "DAILY", hour: 7, minute: 30 },
   { key: "bing-sync", jobType: "bing.sync", label: "Bing Webmaster verisi", kind: "DAILY", hour: 7, minute: 45 },
   { key: "google-psi", jobType: "google.psi", label: "PageSpeed ölçümü", kind: "WEEKLY", weekday: 7, hour: 5, minute: 0 },
-  { key: "crm-summary", jobType: "crm.summary", label: "CRM talep özeti (son 35 gün)", kind: "DAILY", hour: 7, minute: 50 },
+  { key: "content-external", jobType: "content.external", label: "Dış yayın bağlantı kontrolü", kind: "WEEKLY", weekday: 1, hour: 6, minute: 30 },
   { key: "report-weekly", jobType: "report.weekly", label: "Haftalık rapor (e-posta + PDF)", kind: "WEEKLY", weekday: 1, hour: 8, minute: 0 },
   { key: "serp-weekly", jobType: "serp.post", label: "Sıralama ölçümü (organik + harita)", kind: "WEEKLY", weekday: 7, hour: 3, minute: 0, paid: true },
   { key: "ai-weekly", jobType: "ai.run", label: "AI görünürlüğü testi (4 model)", kind: "WEEKLY", weekday: 7, hour: 4, minute: 0, paid: true },
   { key: "backlinks-weekly", jobType: "backlinks.weekly", label: "Backlink verisi (Bifire + 5 rakip)", kind: "WEEKLY", weekday: 7, hour: 5, minute: 0, paid: true },
   { key: "backlinks-gap", jobType: "backlinks.gap", label: "Bağlantı fırsatları (aylık)", kind: "MONTHLY", dayOfMonth: 3, hour: 3, minute: 0, paid: true },
   { key: "labs-opportunities", jobType: "labs.opportunities", label: "Kelime fırsatları (aylık, Labs)", kind: "MONTHLY", dayOfMonth: 4, hour: 3, minute: 0, paid: true },
+  { key: "content-mentions", jobType: "content.mentions", label: "Web'de marka anılmaları (aylık, Content Analysis)", kind: "MONTHLY", dayOfMonth: 1, hour: 7, minute: 0, paid: true },
   { key: "keywords-volume", jobType: "keywords.volume", label: "Aylık arama hacmi (Google Ads)", kind: "MONTHLY", dayOfMonth: 2, hour: 3, minute: 0, paid: true },
   { key: "report-monthly", jobType: "report.monthly", label: "Aylık rapor (e-posta + PDF)", kind: "MONTHLY", dayOfMonth: 1, hour: 9, minute: 0 },
   { key: "gbp-weekly", jobType: "gbp.weekly", label: "İşletme profilleri ve yorumlar", kind: "WEEKLY", weekday: 7, hour: 6, minute: 0, paid: true },
   { key: "dataforseo-balance", jobType: "dataforseo.balance", label: "DataForSEO bakiye kontrolü", kind: "DAILY", hour: 6, minute: 0 },
   { key: "maintenance-cleanup", jobType: "maintenance.cleanup", label: "Bakım: süresi dolmuş kayıtları temizle", kind: "DAILY", hour: 3, minute: 30 },
 ];
+
+const RETIRED_SCHEDULES = ["crm-summary"];
+const RETIRED_INTEGRATIONS: IntegrationKind[] = ["CRM"];
 
 async function main() {
   const project = await prisma.project.upsert({
@@ -62,6 +66,11 @@ async function main() {
       update: {},
     });
   }
+
+  // Kapsamdan çıkarılan kaynaklar (Faz 5: CRM entegrasyonu yok). Geçmiş veri tabloları (crm_days) silinmez.
+  await prisma.schedule.deleteMany({ where: { projectId: project.id, key: { in: RETIRED_SCHEDULES } } });
+  await prisma.secret.deleteMany({ where: { projectId: project.id, key: { startsWith: "crm." } } });
+  await prisma.integration.deleteMany({ where: { projectId: project.id, kind: { in: RETIRED_INTEGRATIONS } } });
 
   const now = new Date();
   for (const s of SCHEDULES) {

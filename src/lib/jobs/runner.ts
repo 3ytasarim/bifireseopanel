@@ -3,7 +3,8 @@ import { prisma } from "@/lib/db";
 import { getSetting } from "@/lib/settings";
 import { paidAllowed } from "@/lib/balance";
 import { latestBalance } from "@/lib/services/dataforseo-account";
-import { touchJob, claimJobs, completeJob, enqueue, failJob, skipJob, type ClaimedJob } from "./queue";
+import { DataForSeoError } from "@/lib/providers/dataforseo";
+import { touchJob, claimJobs, completeJob, enqueue, failJob, skipJob, verifyPendingJob, type ClaimedJob } from "./queue";
 import { handlers, SkipJob } from "./handlers";
 import { nextRunAt } from "./schedule-time";
 
@@ -44,7 +45,7 @@ async function paidGate(job: ClaimedJob): Promise<string | null> {
   return null;
 }
 
-export async function processJob(job: ClaimedJob): Promise<"SUCCESS" | "SKIPPED" | "RETRY" | "DEAD_LETTER"> {
+export async function processJob(job: ClaimedJob): Promise<"SUCCESS" | "SKIPPED" | "RETRY" | "DEAD_LETTER" | "VERIFY_PENDING"> {
   const handler = handlers[job.type];
   if (!handler) {
     await failJob({ ...job, attempts: job.maxAttempts }, new Error(`Bilinmeyen iş türü: ${job.type}`));
@@ -67,6 +68,10 @@ export async function processJob(job: ClaimedJob): Promise<"SUCCESS" | "SKIPPED"
     if (e instanceof SkipJob) {
       await skipJob(job, e.message);
       return "SKIPPED";
+    }
+    if (e instanceof DataForSeoError && e.uncertain) {
+      await verifyPendingJob(job, e.message);
+      return "VERIFY_PENDING";
     }
     return failJob(job, e);
   }

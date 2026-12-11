@@ -34,7 +34,7 @@ export default async function CompetitorsPage({ searchParams }: { searchParams: 
     prisma.competitor.findMany({ where: { projectId: project.id }, orderBy: [{ active: "desc" }, { name: "asc" }], include: { _count: { select: { observations: true } } } }),
     competitorComparison(project.id, "ORGANIC", DEVICES[deviceKey]),
     isAdmin ? competitorSuggestions(project.id, siteDomain) : [],
-    prisma.serpSnapshot.findFirst({ where: { projectId: project.id, type: "ORGANIC" }, orderBy: { measuredAt: "desc" }, select: { measuredAt: true } }),
+    prisma.serpSnapshot.findFirst({ where: { projectId: project.id, type: "ORGANIC", location: "" }, orderBy: { measuredAt: "desc" }, select: { measuredAt: true } }),
   ]);
   const editing = editId ? competitors.find((c) => c.id === editId) : null;
 

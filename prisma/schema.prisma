@@ -39,6 +39,8 @@ enum JobStatus {
   DEAD_LETTER
   /// Çalıştırılmadı (ör. bakiye eşiğin altında, entegrasyon yapılandırılmamış).
   SKIPPED
+  /// Ücretli istek zaman aşımı/ağ hatasıyla belirsiz bitti: ücret alınmış olabilir. Kendiliğinden tekrar denenmez; yönetici karar verir.
+  VERIFY_PENDING
 }
 
 enum IntegrationKind {
@@ -89,6 +91,8 @@ model User {
   mfaSecretEnc        String?
   /// 2FA kurulumu sırasında onaylanmamış gizli anahtar (şifreli).
   mfaPendingSecretEnc String?
+  /// Son kabul edilen TOTP adımı (unix sn / 30). Aynı kod ya da daha eski adım ikinci kez kabul edilmez.
+  mfaLastStep         Int?
   failedLoginCount    Int        @default(0)
   lockedUntil         DateTime?  @db.Timestamptz(6)
   lastLoginAt         DateTime?  @db.Timestamptz(6)
@@ -175,49 +179,55 @@ model Project {
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 
-  settings      Setting[]
-  integrations  Integration[]
-  secrets       Secret[]
-  schedules     Schedule[]
-  jobs          Job[]
-  apiUsage      ApiUsage[]
-  pages         Page[]
-  planItems     ContentPlanItem[]
-  crawlRuns     CrawlRun[]
-  links         InternalLink[]
-  issues        CrawlIssue[]
-  alerts        Alert[]
-  gscSiteDays   GscSiteDay[]
-  gscPageDays   GscPageDay[]
-  gscQueries    GscQueryWeek[]
-  inspections   UrlInspection[]
-  ga4Landing    Ga4LandingDay[]
-  ga4Events     Ga4EventDay[]
-  psiResults    PsiResult[]
-  reports       Report[]
-  keywordGroups KeywordGroup[]
-  keywords      Keyword[]
-  competitors   Competitor[]
-  serpRuns      SerpRun[]
-  rankObs       RankObservation[]
-  serpSnapshots SerpSnapshot[]
-  tasks         Task[]
-  aiPrompts     AiPrompt[]
-  aiPromptGens  AiPromptGeneration[]
-  gbpProfiles   GbpProfile[]
-  crmDays       CrmDay[]
-  aiRuns        AiRun[]
-  mentionPilots LlmMentionPilot[]
-  aiAnswers     AiAnswer[]
-  blRuns        BacklinkRun[]
-  bingQueries   BingQueryStat[]
-  bingPages     BingPageStat[]
-  bingTraffic   BingTrafficDay[]
-  bingIssues    BingCrawlIssue[]
-  aiImports     AiCitationImport[]
-  aiCitations   AiCitationRow[]
-  labsRuns      LabsRun[]
-  analyses      GeneralAnalysis[]
+  settings             Setting[]
+  integrations         Integration[]
+  secrets              Secret[]
+  schedules            Schedule[]
+  jobs                 Job[]
+  apiUsage             ApiUsage[]
+  pages                Page[]
+  planItems            ContentPlanItem[]
+  crawlRuns            CrawlRun[]
+  links                InternalLink[]
+  issues               CrawlIssue[]
+  alerts               Alert[]
+  gscSiteDays          GscSiteDay[]
+  gscPageDays          GscPageDay[]
+  gscQueries           GscQueryWeek[]
+  inspections          UrlInspection[]
+  ga4Landing           Ga4LandingDay[]
+  ga4Events            Ga4EventDay[]
+  psiResults           PsiResult[]
+  reports              Report[]
+  keywordGroups        KeywordGroup[]
+  keywords             Keyword[]
+  competitors          Competitor[]
+  serpRuns             SerpRun[]
+  rankObs              RankObservation[]
+  serpSnapshots        SerpSnapshot[]
+  tasks                Task[]
+  aiPrompts            AiPrompt[]
+  aiPromptGens         AiPromptGeneration[]
+  gbpProfiles          GbpProfile[]
+  crmDays              CrmDay[]
+  dfsStates            DfsEndpointState[]
+  reservations         ApiReservation[]
+  externalPublications ExternalPublication[]
+  gscSegments          GscSegmentWeek[]
+  aiRuns               AiRun[]
+  mentionPilots        LlmMentionPilot[]
+  aiAnswers            AiAnswer[]
+  blRuns               BacklinkRun[]
+  bingQueries          BingQueryStat[]
+  bingPages            BingPageStat[]
+  bingTraffic          BingTrafficDay[]
+  bingIssues           BingCrawlIssue[]
+  aiImports            AiCitationImport[]
+  aiCitations          AiCitationRow[]
+  labsRuns             LabsRun[]
+  analyses             GeneralAnalysis[]
+  analysisRuns         AnalysisRun[]
+  localListings        LocalListing[]
 
   @@map("projects")
 }
@@ -403,12 +413,12 @@ enum PageStatus {
 
 /// Sitenin bir URL'si. Anahtar: projeye göre mutlak, normalleştirilmiş URL (parça/sondaki eğik çizgi yok).
 model Page {
-  id            String     @id @default(uuid(7)) @db.Uuid
-  projectId     String     @db.Uuid
-  project       Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id            String            @id @default(uuid(7)) @db.Uuid
+  projectId     String            @db.Uuid
+  project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   url           String
   path          String
-  type          PageType   @default(OTHER)
+  type          PageType          @default(OTHER)
   source        PageSource
   status        PageStatus
   title         String?
@@ -416,20 +426,23 @@ model Page {
   guideNo       Int?
   category      String?
   canonical     String?
-  noindex       Boolean    @default(false)
+  noindex       Boolean           @default(false)
   /// Sitenin bildirdiği yayın ve güncelleme zamanı.
-  publishedAt   DateTime?  @db.Timestamptz(6)
-  siteUpdatedAt DateTime?  @db.Timestamptz(6)
-  firstSeenAt   DateTime   @default(now()) @db.Timestamptz(6)
-  lastSeenAt    DateTime   @default(now()) @db.Timestamptz(6)
-  removedAt     DateTime?  @db.Timestamptz(6)
+  publishedAt   DateTime?         @db.Timestamptz(6)
+  siteUpdatedAt DateTime?         @db.Timestamptz(6)
+  firstSeenAt   DateTime          @default(now()) @db.Timestamptz(6)
+  lastSeenAt    DateTime          @default(now()) @db.Timestamptz(6)
+  removedAt     DateTime?         @db.Timestamptz(6)
   /// İzlenen alanlardan (durum, başlık, canonical, noindex) biri en son ne zaman değişti.
-  lastChangedAt DateTime?  @db.Timestamptz(6)
+  lastChangedAt DateTime?         @db.Timestamptz(6)
+  /// Tüketici yaklaşımı (elle etiketlenir; siteden gelmez, envanter senkronu dokunmaz).
+  approach      ConsumerApproach?
 
-  snapshots  PageSnapshot[]
-  planItems  ContentPlanItem[]
-  targetedBy Keyword[]         @relation("KeywordTarget")
-  tasks      Task[]
+  snapshots     PageSnapshot[]
+  externalLinks ExternalLink[]
+  planItems     ContentPlanItem[]
+  targetedBy    Keyword[]         @relation("KeywordTarget")
+  tasks         Task[]
 
   @@unique([projectId, url])
   @@index([projectId, type])
@@ -455,6 +468,15 @@ model PageSnapshot {
   @@map("page_snapshots")
 }
 
+/// Bifire'ın beş tüketici yaklaşımı (Faz 5 Adım 4). Sıra ihtiyaç listesindeki gibidir.
+enum ConsumerApproach {
+  TRUST
+  PRICE
+  FIT
+  SAFETY
+  COMPARE
+}
+
 /// İçerik takviminde durum zinciri: elle işaretlenmez, senkron ve ölçümlerden türetilir.
 enum PlanStage {
   PLANNED
@@ -466,9 +488,9 @@ enum PlanStage {
 
 /// İçerik takvimindeki bir yazı (ör. rehber 132–167). Panelden CSV ile içe aktarılır veya düzenlenir.
 model ContentPlanItem {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  projectId      String    @db.Uuid
-  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id             String            @id @default(uuid(7)) @db.Uuid
+  projectId      String            @db.Uuid
+  project        Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   /// Takvim numarası (rehber no ile aynı numaralandırma).
   no             Int
   title          String
@@ -476,15 +498,16 @@ model ContentPlanItem {
   /// Hedef adres (yol), ör. /somine-rehberi/baca-cekisi
   targetPath     String?
   category       String?
-  plannedDate    DateTime? @db.Date
+  plannedDate    DateTime?         @db.Date
   notes          String?
   /// Eşleşen site sayfası (rehber no veya hedef yol ile).
-  pageId         String?   @db.Uuid
-  page           Page?     @relation(fields: [pageId], references: [id], onDelete: SetNull)
-  stage          PlanStage @default(PLANNED)
-  stageChangedAt DateTime? @db.Timestamptz(6)
-  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
-  updatedAt      DateTime  @updatedAt @db.Timestamptz(6)
+  pageId         String?           @db.Uuid
+  page           Page?             @relation(fields: [pageId], references: [id], onDelete: SetNull)
+  stage          PlanStage         @default(PLANNED)
+  stageChangedAt DateTime?         @db.Timestamptz(6)
+  approach       ConsumerApproach?
+  createdAt      DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(6)
 
   plannedLinks PlannedLink[]
 
@@ -556,6 +579,9 @@ model CrawlPage {
   h1Count          Int      @default(0)
   h1               String?
   wordCount        Int      @default(0)
+  /// Ana metnin tam eşleşme özeti (sha1, ilk 16) ve 64 bit simhash (16 hex). Kopya/benzer içerik kontrolü.
+  textHash         String?
+  simhash          String?
   imagesMissingAlt Int      @default(0)
   outLinks         Int      @default(0)
   inLinks          Int      @default(0)
@@ -750,12 +776,15 @@ model CrmDay {
 
 /// GA4 organik kanaldaki temel etkinlikler (dönüşümler), etkinlik × gün.
 model Ga4EventDay {
-  id        String   @id @default(uuid(7)) @db.Uuid
-  projectId String   @db.Uuid
-  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  date      DateTime @db.Date
-  eventName String
-  count     Float
+  id         String   @id @default(uuid(7)) @db.Uuid
+  projectId  String   @db.Uuid
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  date       DateTime @db.Date
+  eventName  String
+  /// Temel etkinlik (key event) sayısı.
+  count      Float
+  /// Olayın toplam sayısı (temel etkinlik olarak işaretli olmasa da). Doğrulanmış dönüşüm bunun üstünden hesaplanır.
+  eventCount Float    @default(0)
 
   @@unique([projectId, date, eventName])
   @@map("ga4_event_days")
@@ -968,6 +997,8 @@ model SerpTask {
   type           SerpType
   device         SerpDevice
   depth          Int
+  /// Ek konum anahtarı ("" = ana konum: ölçüm ayarındaki ülke ve harita merkezi).
+  location       String         @default("")
   providerTaskId String?        @unique
   status         SerpTaskStatus @default(PENDING)
   costUsd        Decimal        @default(0) @db.Decimal(12, 6)
@@ -978,7 +1009,7 @@ model SerpTask {
   observations RankObservation[]
   snapshot     SerpSnapshot?
 
-  @@unique([runId, keywordId, type, device])
+  @@unique([runId, keywordId, type, device, location])
   @@index([runId, status])
   @@map("serp_tasks")
 }
@@ -997,6 +1028,8 @@ model RankObservation {
   competitor   Competitor? @relation(fields: [competitorId], references: [id], onDelete: Cascade)
   type         SerpType
   device       SerpDevice
+  /// "" = ana konum.
+  location     String      @default("")
   measuredAt   DateTime    @db.Timestamptz(6)
   /// Organikte organik sıra (yalnız organik sonuçlar sayılır); Maps'te listedeki sıra.
   position     Int?
@@ -1023,6 +1056,7 @@ model SerpSnapshot {
   task       SerpTask   @relation(fields: [taskId], references: [id], onDelete: Cascade)
   type       SerpType
   device     SerpDevice
+  location   String     @default("")
   measuredAt DateTime   @db.Timestamptz(6)
   checkUrl   String?
   itemsCount Int?
@@ -1192,18 +1226,19 @@ model AiPromptDraft {
 
 /// Test sorusu. `normalized` Türkçe küçük harf + sade boşluk; tekillik buradan. Pasif sorunun geçmişi silinmez.
 model AiPrompt {
-  id          String         @id @default(uuid(7)) @db.Uuid
-  projectId   String         @db.Uuid
-  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  id          String            @id @default(uuid(7)) @db.Uuid
+  projectId   String            @db.Uuid
+  project     Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
   text        String
   normalized  String
-  intent      AiIntent       @default(CATEGORY)
-  source      AiPromptSource @default(USER)
-  active      Boolean        @default(true)
+  intent      AiIntent          @default(CATEGORY)
+  approach    ConsumerApproach?
+  source      AiPromptSource    @default(USER)
+  active      Boolean           @default(true)
   note        String?
-  createdById String?        @db.Uuid
-  createdAt   DateTime       @default(now()) @db.Timestamptz(6)
-  updatedAt   DateTime       @updatedAt @db.Timestamptz(6)
+  createdById String?           @db.Uuid
+  createdAt   DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime          @updatedAt @db.Timestamptz(6)
 
   answers AiAnswer[]
 
@@ -1616,28 +1651,28 @@ enum GbpProfileStatus {
 
 /// İzlenen Google işletme profili. competitorId boş = kendi işletmemiz (projede en fazla bir tane; kodda korunur).
 model GbpProfile {
-  id           String           @id @default(uuid(7)) @db.Uuid
-  projectId    String           @db.Uuid
-  project      Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  competitorId String?          @db.Uuid
-  competitor   Competitor?      @relation(fields: [competitorId], references: [id], onDelete: Cascade)
+  id              String           @id @default(uuid(7)) @db.Uuid
+  projectId       String           @db.Uuid
+  project         Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  competitorId    String?          @db.Uuid
+  competitor      Competitor?      @relation(fields: [competitorId], references: [id], onDelete: Cascade)
   /// Kullanıcının girdiği arama (ad + şehir, Maps bağlantısından çıkarılan cid ya da place_id).
-  query        String
-  cid          String?
-  placeId      String?
-  title        String?
-  address      String?
-  category     String?
-  phone        String?
-  domain       String?
-  status       GbpProfileStatus @default(PENDING)
-  confirmedAt  DateTime?        @db.Timestamptz(6)
+  query           String
+  cid             String?
+  placeId         String?
+  title           String?
+  address         String?
+  category        String?
+  phone           String?
+  domain          String?
+  status          GbpProfileStatus @default(PENDING)
+  confirmedAt     DateTime?        @db.Timestamptz(6)
   /// Yorum çekimi yapıldı mı (ilk çekim daha derin yapılır).
-  reviewsSyncedAt DateTime?     @db.Timestamptz(6)
-  lastError    String?
-  createdById  String?          @db.Uuid
-  createdAt    DateTime         @default(now()) @db.Timestamptz(6)
-  updatedAt    DateTime         @updatedAt @db.Timestamptz(6)
+  reviewsSyncedAt DateTime?        @db.Timestamptz(6)
+  lastError       String?
+  createdById     String?          @db.Uuid
+  createdAt       DateTime         @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(6)
 
   snapshots   GbpSnapshot[]
   reviews     GbpReview[]
@@ -1714,23 +1749,23 @@ model GbpReviewTask {
 /// Faz 4 Adım 3: DataForSEO LLM Mentions tek seferlik pilotu (Google AI Overview, Türkiye/Türkçe).
 /// Sürekli iş değildir; her çalıştırma yöneticinin tahmini maliyeti onaylamasıyla başlar.
 model LlmMentionPilot {
-  id           String          @id @default(uuid(7)) @db.Uuid
-  projectId    String          @db.Uuid
-  project      Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  jobId        String?         @db.Uuid
-  status       SerpRunStatus   @default(RUNNING)
+  id           String            @id @default(uuid(7)) @db.Uuid
+  projectId    String            @db.Uuid
+  project      Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  jobId        String?           @db.Uuid
+  status       SerpRunStatus     @default(RUNNING)
   locationCode Int
   languageCode String
   /// Sorgu başına en fazla satır (ücret satır başınadır).
   rowLimit     Int
   /// Ücretsiz kapsam kontrolünün sonucu: { supported, responsesCount, platforms }.
   coverage     Json?
-  estimatedUsd Decimal         @default(0) @db.Decimal(12, 6)
-  actualUsd    Decimal         @default(0) @db.Decimal(12, 6)
-  createdById  String?         @db.Uuid
+  estimatedUsd Decimal           @default(0) @db.Decimal(12, 6)
+  actualUsd    Decimal           @default(0) @db.Decimal(12, 6)
+  createdById  String?           @db.Uuid
   error        String?
-  startedAt    DateTime        @default(now()) @db.Timestamptz(6)
-  finishedAt   DateTime?       @db.Timestamptz(6)
+  startedAt    DateTime          @default(now()) @db.Timestamptz(6)
+  finishedAt   DateTime?         @db.Timestamptz(6)
   queries      LlmMentionQuery[]
 
   @@index([projectId, startedAt])
@@ -1775,4 +1810,220 @@ model LlmMentionItem {
 
   @@index([queryId])
   @@map("llm_mention_items")
+}
+
+/// DataForSEO kataloğunda aile ya da uç için etkin/pasif kararı (yalnız varsayılandan farklı olanlar saklanır).
+/// key: "family:<aile>" veya "<aile>.<uç>" (src/lib/dataforseo/catalog.ts). Pasif uca ücretli çağrı sunucuda reddedilir.
+model DfsEndpointState {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  projectId   String   @db.Uuid
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  key         String
+  enabled     Boolean
+  updatedById String?  @db.Uuid
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  @@unique([projectId, key])
+  @@map("dfs_endpoint_states")
+}
+
+enum ReservationStatus {
+  OPEN
+  CLOSED
+  RELEASED
+}
+
+/// Bütçe rezervasyonu (ücretli iş başlarken tahmini tutar ayrılır). `ref`: "<tür>:<çalıştırma id>" (serp, ai, backlinks, labs, mentions)
+/// ya da eşzamanlı işlerde "sync:<id>". Açık kayıt, bağlı çalıştırma bitince gerçek tutarla kapanır; 12 saatte kapanmazsa serbest kalır.
+model ApiReservation {
+  id           String            @id @default(uuid(7)) @db.Uuid
+  projectId    String            @db.Uuid
+  project      Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  family       String
+  label        String
+  ref          String?
+  /// Sorgu parmak izi (aile + tür + girdiler); zamanlanmış işte tazelik süresi içinde aynı sorgu yeniden ödenmez.
+  fingerprint  String?
+  trigger      RunTrigger
+  estimatedUsd Decimal           @db.Decimal(12, 6)
+  actualUsd    Decimal?          @db.Decimal(12, 6)
+  status       ReservationStatus @default(OPEN)
+  /// Bağlı çalıştırmanın sonucu (DONE, PARTIAL, FAILED) ya da serbest bırakılma nedeni.
+  outcome      String?
+  createdById  String?           @db.Uuid
+  createdAt    DateTime          @default(now()) @db.Timestamptz(6)
+  closedAt     DateTime?         @db.Timestamptz(6)
+
+  @@index([projectId, status])
+  @@index([projectId, fingerprint, closedAt])
+  @@index([projectId, createdAt])
+  @@map("api_reservations")
+}
+
+/// Search Console haftalık kırılım: sorgu ya da sayfa × cihaz × ülke (ISO-3166 alfa-3, küçük harf; ör. "tur").
+model GscSegmentWeek {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  projectId   String   @db.Uuid
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  weekStart   DateTime @db.Date
+  /// "query" | "page"
+  kind        String
+  key         String
+  device      String
+  country     String
+  clicks      Int
+  impressions Int
+  position    Float
+
+  @@unique([projectId, weekStart, kind, key, device, country])
+  @@index([projectId, kind, weekStart])
+  @@map("gsc_segment_weeks")
+}
+
+// ───────────────────────────── Dış yayınlar (Faz 5 Adım 4) ─────────────────────────────
+
+enum ExternalPlatform {
+  BLOGGER
+  WORDPRESS
+  MEDIUM
+  TUMBLR
+  SUBSTACK
+  OTHER
+}
+
+enum ExternalLinkStatus {
+  UNCHECKED
+  FOUND
+  MISSING
+}
+
+/// Dış platformda yayımlanmış yazı. Son kontrol sonucu satırda tutulur (geçmiş yok; kayıp uyarısı alerts tablosunda).
+model ExternalPublication {
+  id            String            @id @default(uuid(7)) @db.Uuid
+  projectId     String            @db.Uuid
+  project       Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  platform      ExternalPlatform
+  /// Normalleştirilmiş yazı adresi.
+  url           String
+  title         String?
+  publishedOn   DateTime?         @db.Date
+  approach      ConsumerApproach?
+  note          String?
+  active        Boolean           @default(true)
+  createdById   String?           @db.Uuid
+  createdAt     DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime          @updatedAt @db.Timestamptz(6)
+  lastCheckedAt DateTime?         @db.Timestamptz(6)
+  /// Son kontrolde HTTP durumu (0 = bağlantı kurulamadı).
+  httpStatus    Int?
+  /// null = hiç kontrol edilmedi.
+  reachable     Boolean?
+  noindex       Boolean?
+  canonical     String?
+  checkError    String?
+
+  links ExternalLink[]
+
+  @@unique([projectId, url])
+  @@index([projectId, active])
+  @@map("external_publications")
+}
+
+/// Dış yazıdan Bifire'a verilen (beklenen ya da sayfada keşfedilen) bağlantı.
+model ExternalLink {
+  id            String              @id @default(uuid(7)) @db.Uuid
+  publicationId String              @db.Uuid
+  publication   ExternalPublication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  /// Normalleştirilmiş Bifire adresi (www ve sondaki eğik çizgi yok sayılarak eşleşir).
+  targetUrl     String
+  /// Beklenen bağlantı metni (kayıtta yazılan).
+  anchor        String?
+  /// false: kayıtta yoktu, sayfada görüldü.
+  expected      Boolean             @default(true)
+  pageId        String?             @db.Uuid
+  page          Page?               @relation(fields: [pageId], references: [id], onDelete: SetNull)
+  status        ExternalLinkStatus  @default(UNCHECKED)
+  foundAnchor   String?
+  /// Bulunan bağlantının rel değerinden nofollow/ugc/sponsored (boşluklu).
+  rel           String?
+  firstFoundAt  DateTime?           @db.Timestamptz(6)
+  lastFoundAt   DateTime?           @db.Timestamptz(6)
+  missingSince  DateTime?           @db.Timestamptz(6)
+  lastCheckedAt DateTime?           @db.Timestamptz(6)
+
+  @@unique([publicationId, targetUrl])
+  @@index([pageId])
+  @@map("external_links")
+}
+
+// ───────────── Faz 5 Adım 5: Analiz ekranlarındaki eksikler ─────────────
+
+enum AnalysisKind {
+  SERP_COMPETITORS
+  DOMAIN_INTERSECTION
+  CONTENT_MENTIONS
+}
+
+/// Tek istekli ücretli analizler (Labs rakip keşfi, kelime kesişimi, Content Analysis marka anılmaları).
+/// Sonuç kısaltılmış JSON olarak saklanır; ham yanıt saklanmaz.
+model AnalysisRun {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  projectId    String        @db.Uuid
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  kind         AnalysisKind
+  trigger      RunTrigger
+  status       SerpRunStatus @default(RUNNING)
+  /// İstek parametreleri (ör. rakip alan adı, kelime sayısı, aranan marka).
+  params       Json          @default("{}")
+  estimatedUsd Decimal       @default(0) @db.Decimal(12, 6)
+  actualUsd    Decimal       @default(0) @db.Decimal(12, 6)
+  rowCount     Int           @default(0)
+  result       Json?
+  jobId        String?       @db.Uuid
+  createdById  String?       @db.Uuid
+  error        String?
+  startedAt    DateTime      @default(now()) @db.Timestamptz(6)
+  finishedAt   DateTime?     @db.Timestamptz(6)
+
+  @@index([projectId, kind, startedAt])
+  @@map("analysis_runs")
+}
+
+enum ListingPlatform {
+  APPLE_MAPS
+  BING_PLACES
+  YANDEX
+  FOURSQUARE
+  YELP
+  FACEBOOK
+  OTHER
+}
+
+enum ListingStatus {
+  NOT_CHECKED
+  MISSING
+  PENDING
+  LIVE
+  NEEDS_FIX
+}
+
+/// Google dışı işletme kayıtları. API yok: durum elle tutulur.
+model LocalListing {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  projectId   String          @db.Uuid
+  project     Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  platform    ListingPlatform
+  name        String
+  url         String?
+  status      ListingStatus   @default(NOT_CHECKED)
+  /// Ad, adres, telefon Google kaydıyla aynı mı (boş = bakılmadı).
+  napMatch    Boolean?
+  checkedOn   DateTime?       @db.Date
+  note        String?
+  createdById String?         @db.Uuid
+  createdAt   DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime        @updatedAt @db.Timestamptz(6)
+
+  @@index([projectId, platform])
+  @@map("local_listings")
 }

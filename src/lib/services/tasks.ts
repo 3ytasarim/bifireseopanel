@@ -244,7 +244,7 @@ export async function verifyTasksFromSources(projectId: string, source: "crawl" 
 export async function keywordTaskProgress(task: { keywordId: string | null; appliedAt: Date | null }) {
   if (!task.keywordId || !task.appliedAt) return null;
   const obs = await prisma.rankObservation.findMany({
-    where: { keywordId: task.keywordId, competitorId: null, type: "ORGANIC", measuredAt: { gte: new Date(task.appliedAt.getTime() - 60 * 86_400_000) } },
+    where: { keywordId: task.keywordId, competitorId: null, type: "ORGANIC", location: "", measuredAt: { gte: new Date(task.appliedAt.getTime() - 60 * 86_400_000) } },
     select: { device: true, measuredAt: true, position: true },
     orderBy: { measuredAt: "asc" },
   });

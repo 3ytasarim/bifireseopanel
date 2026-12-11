@@ -10,6 +10,7 @@ import { prisma } from "@/lib/db";
 import { fmtDate, fmtDateTime, fmtUsd } from "@/lib/format";
 import { describeSchedule } from "@/lib/jobs/schedule-time";
 import { getProject } from "@/lib/project";
+import { opportunityFilter } from "@/lib/services/list-filters";
 import { latestBalance } from "@/lib/services/dataforseo-account";
 import { labsEstimate, labsOverview } from "@/lib/services/labs";
 import { dataForSeoConfigured } from "@/lib/services/serp";
@@ -25,11 +26,6 @@ const STATUS: Record<LabsRun["status"], { label: string; tone: Tone }> = {
   FAILED: { label: "Başarısız", tone: "danger" },
 };
 
-const num = (v: string | string[] | undefined) => {
-  const s = Array.isArray(v) ? v[0] : v;
-  const n = s ? Number.parseInt(s, 10) : Number.NaN;
-  return Number.isFinite(n) && n >= 0 ? n : undefined;
-};
 
 async function LabsStatus({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const [configured, last, schedule, balance, est] = await Promise.all([
@@ -89,10 +85,10 @@ export default async function KeywordGapPage({ searchParams }: { searchParams: P
   const isAdmin = actor.role === "ADMIN";
   const project = await getProject();
   const sp = await searchParams;
-  const minVolume = num(sp.hacim);
-  const maxDifficulty = num(sp.zorluk);
+  const { minVolume, maxDifficulty } = opportunityFilter(sp);
   const o = await labsOverview(project.id, { minVolume, maxDifficulty });
   const filtered = minVolume != null || maxDifficulty != null;
+  const exportQs = new URLSearchParams(Object.entries({ hacim: minVolume, zorluk: maxDifficulty }).filter((e): e is [string, number] => e[1] != null).map(([k, v]) => [k, String(v)]));
 
   return (
     <>
@@ -100,6 +96,13 @@ export default async function KeywordGapPage({ searchParams }: { searchParams: P
         eyebrow="Rakipler & Bağlantılar"
         title="Kelime fırsatları"
         description="Takip edilen rakiplerin Google'da ilk 20'de olduğu, Bifire'ın ilk 100'de görünmediği kelimeler. Sıra ve hacim DataForSEO Labs veritabanının tahminidir (canlı ölçüm değil); takibe aldığınız kelime haftalık ölçümle doğrulanır."
+        actions={
+          o ? (
+            <a href={`/rakipler/kelime-firsatlari/disa-aktar${exportQs.size ? `?${exportQs}` : ""}`} className={cn(btn.base, btn.secondary)}>
+              CSV indir
+            </a>
+          ) : null
+        }
       />
       <CompetitorTabs active="kelime" />
       <div className="mb-4">

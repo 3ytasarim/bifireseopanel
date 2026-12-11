@@ -21,12 +21,14 @@ export async function checkDataForSeoAccount(projectId: string, jobId: string | 
   const baseUrl = e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined;
   try {
     const acc = await fetchAccount({ login, password }, { baseUrl });
+    const prev = await prisma.integration.findUnique({ where: { projectId_kind: { projectId, kind: "DATAFORSEO" } }, select: { config: true } });
+    const config = { ...((prev?.config ?? {}) as Record<string, unknown>), account: { checkedAt: new Date().toISOString(), apiKeys: acc.apiKeys, sandbox: Boolean(baseUrl && baseUrl.includes("sandbox")) } };
     await prisma.$transaction([
       prisma.balanceSnapshot.create({ data: { provider: "DATAFORSEO", balanceUsd: acc.balanceUsd } }),
       prisma.apiUsage.create({ data: { projectId, jobId, provider: "DATAFORSEO", endpoint: "appendix/user_data", costUsd: acc.costUsd, ok: true } }),
       prisma.integration.update({
         where: { projectId_kind: { projectId, kind: "DATAFORSEO" } },
-        data: { status: "OK", lastCheckedAt: new Date(), lastSyncAt: new Date(), lastError: null },
+        data: { status: "OK", lastCheckedAt: new Date(), lastSyncAt: new Date(), lastError: null, config },
       }),
     ]);
     return { ok: true, balanceUsd: acc.balanceUsd, login: acc.login };
@@ -61,4 +63,12 @@ export async function dataForSeoActivation(projectId: string) {
   ]);
   const balanceUsd = balance ? Number(balance.balanceUsd) : null;
   return { schedules, balanceUsd, pausePaidBelowUsd: settings.pausePaidBelowUsd, paidAllowed: paidAllowed(balanceUsd, settings.pausePaidBelowUsd) };
+}
+
+/** Son ücretsiz hesap doğrulamasında görülen aile anahtarları (DataForSEO menüsü için). */
+export type AccountVerification = { checkedAt: string; apiKeys: string[]; sandbox: boolean } | null;
+export async function accountVerification(projectId: string): Promise<AccountVerification> {
+  const row = await prisma.integration.findUnique({ where: { projectId_kind: { projectId, kind: "DATAFORSEO" } }, select: { config: true } });
+  const a = (row?.config as { account?: AccountVerification } | null)?.account;
+  return a && Array.isArray(a.apiKeys) ? a : null;
 }

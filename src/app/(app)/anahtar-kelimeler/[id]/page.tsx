@@ -15,7 +15,9 @@ import { domainMatches, FEATURE_LABELS, normalizeDomain, rankDelta, type Summary
 import { fmtPos } from "@/lib/services/google-stats";
 import { liveCostPerKeyword } from "@/lib/services/keywords";
 import { latestVolumes } from "@/lib/services/volume";
-import { sameUrl, SLOTS } from "@/lib/services/rankings";
+import { keywordByLocation, keywordCompetitorRanks, sameUrl, SLOTS } from "@/lib/services/rankings";
+import { getSetting } from "@/lib/settings";
+import { MAIN_LOCATION } from "@/lib/serp/locations";
 import { pathOf } from "@/lib/site/url";
 import { TASK_STATUS_VIEW } from "@/lib/tasks/core";
 import { measureNow } from "../actions";
@@ -52,13 +54,18 @@ export default async function KeywordDetail({ params, searchParams }: { params: 
 
   const since = daysAgo(364);
   const [observations, competitors, tasks, liveCost, volumes] = await Promise.all([
-    prisma.rankObservation.findMany({ where: { keywordId: kw.id, measuredAt: { gte: since } }, orderBy: { measuredAt: "asc" }, select: { competitorId: true, type: true, device: true, measuredAt: true, position: true, url: true } }),
+    prisma.rankObservation.findMany({ where: { keywordId: kw.id, location: "", measuredAt: { gte: since } }, orderBy: { measuredAt: "asc" }, select: { competitorId: true, type: true, device: true, measuredAt: true, position: true, url: true } }),
     prisma.competitor.findMany({ where: { projectId: project.id }, select: { id: true, name: true, domain: true }, orderBy: { name: "asc" } }),
     prisma.task.findMany({ where: { keywordId: kw.id }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, title: true, status: true, createdAt: true } }),
     liveCostPerKeyword(project.id),
     latestVolumes([kw.id]),
   ]);
   const volume = volumes.get(kw.id) ?? null;
+  const [compRanks, byLocation, locs, measurement] = await Promise.all([keywordCompetitorRanks(project.id, kw.id), keywordByLocation(kw.id), getSetting(project.id, "locations"), getSetting(project.id, "measurement")]);
+  // Ana konum + ayardaki ek konumlar + ayardan silinmiş ama verisi olan konumlar.
+  const locationKeys = [...new Set([MAIN_LOCATION, ...locs.list.map((l) => l.key), ...byLocation.map((r) => r.location)])];
+  const locationName = (k: string) => (k === MAIN_LOCATION ? `Ana konum (${measurement.countryName} / ${measurement.mapsLabel})` : (locs.list.find((l) => l.key === k)?.label ?? `${k} (ayardan silindi)`));
+  const hasCompRanks = compRanks.some((c) => c.id !== null && Object.values(c.cells).some((x) => x?.position != null));
   const self = observations.filter((o) => o.competitorId === null);
 
   // Rakip seçimi: organik mobil sonuçta görülen rakipler; varsayılan en iyi sıradaki 2'si.
@@ -98,7 +105,7 @@ export default async function KeywordDetail({ params, searchParams }: { params: 
   // Son ölçümün ilk 20 sonucu.
   const viewKey = (Object.keys(RESULT_VIEWS) as (keyof typeof RESULT_VIEWS)[]).includes(one(sp.sonuc) as keyof typeof RESULT_VIEWS) ? (one(sp.sonuc) as keyof typeof RESULT_VIEWS) : "mobil";
   const [vType, vDevice] = RESULT_VIEWS[viewKey].split(":") as [SerpType, SerpDevice];
-  const snapshot = await prisma.serpSnapshot.findFirst({ where: { keywordId: kw.id, type: vType, device: vDevice }, orderBy: { measuredAt: "desc" } });
+  const snapshot = await prisma.serpSnapshot.findFirst({ where: { keywordId: kw.id, type: vType, device: vDevice, location: "" }, orderBy: { measuredAt: "desc" } });
   const items = ((snapshot?.items as { items?: SummaryItem[] } | null)?.items ?? []).slice(0, 20);
   const siteDomain = normalizeDomain(project.siteUrl) ?? "";
   const compOf = (d: string | null) => (d ? competitors.find((c) => domainMatches(d, c.domain)) : undefined);
@@ -228,6 +235,60 @@ export default async function KeywordDetail({ params, searchParams }: { params: 
           <EmptyState title="Henüz ölçüm yok">{kw.active ? "Kelime bir sonraki pazar 03:00 ölçümünde ölçülür; beklemek istemezseniz “Şimdi ölç”." : "Kelime pasif; ölçülmüyor."}</EmptyState>
         )}
       </Card>
+
+      {compRanks.length > 1 ? (
+        <Card className="mb-4" title="Rakiplerin sırası" description="Ana konum · son ölçüm ve bir önceki ölçüme göre değişim. Rakip sonuçta yoksa —.">
+          {hasCompRanks || compRanks[0].cells["ORGANIC:MOBILE"] ? (
+            <DataTable
+              label="Takip edilen rakiplerin bu kelimedeki sırası"
+              head={["", ...SLOTS.map((s) => s.label), "Sıralanan URL (mobil)"]}
+              rows={compRanks.map((c) => [
+                <span key="n" className={cn("font-semibold whitespace-nowrap", c.id === null && "text-accent-ink")} title={c.domain ?? undefined}>
+                  {c.name}
+                </span>,
+                ...SLOTS.map((s) => {
+                  const x = c.cells[s.key];
+                  return x ? <RankValue key={s.key} position={x.position} delta={x.delta} notFound={c.id === null ? (s.type === "MAPS" ? "Yok" : "100+") : "—"} /> : <span key={s.key} className="text-muted">—</span>;
+                }),
+                c.cells["ORGANIC:MOBILE"]?.url ? (
+                  <span key="u" className="break-all text-muted">
+                    {c.cells["ORGANIC:MOBILE"]!.url}
+                  </span>
+                ) : (
+                  <span key="u" className="text-muted">—</span>
+                ),
+              ])}
+            />
+          ) : (
+            <p className="text-sm text-muted">Bu kelime henüz ölçülmedi.</p>
+          )}
+        </Card>
+      ) : null}
+
+      {locationKeys.length > 1 ? (
+        <Card className="mb-4" title="Konumlara göre" description="Her konumda Bifire'ın son ölçülen sırası. Ek konumlar haftalık ölçümde ölçülür.">
+          <DataTable
+            label="Konumlara göre sıra"
+            head={["Konum", ...SLOTS.map((s) => s.label), "Son ölçüm"]}
+            rows={locationKeys.map((k) => {
+              const mine = byLocation.filter((r) => r.location === k);
+              const at = mine.reduce<Date | null>((m, r) => (!m || r.collectedAt > m ? r.collectedAt : m), null);
+              return [
+                <span key="n" className="font-semibold">
+                  {locationName(k)}
+                </span>,
+                ...SLOTS.map((s) => {
+                  const r = mine.find((x) => x.type === s.type && x.device === s.device);
+                  return r ? <RankValue key={s.key} position={r.position} notFound={s.type === "MAPS" ? "Yok" : "100+"} /> : <span key={s.key} className="text-muted">—</span>;
+                }),
+                <span key="t" className="whitespace-nowrap text-muted">
+                  {at ? fmtDate(at) : "Ölçülmedi"}
+                </span>,
+              ];
+            })}
+          />
+        </Card>
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <Card

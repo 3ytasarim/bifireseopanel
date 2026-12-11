@@ -1,10 +1,7 @@
 import "server-only";
 import type { BacklinkRunKind, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { env } from "@/lib/env";
-import { getSecret } from "@/lib/secrets";
 import { getSetting } from "@/lib/settings";
-import { secretKey } from "@/lib/integrations/catalog";
 import { enqueue } from "@/lib/jobs/queue";
 import { paidAllowed } from "@/lib/balance";
 import { latestBalance } from "@/lib/services/dataforseo-account";
@@ -31,7 +28,9 @@ import {
   ymd,
 } from "@/lib/backlinks/core";
 import { BACKLINK_ALERT_PREFIX } from "./checks";
-import { DataForSeoNotConfigured, RunRefused } from "./serp";
+import { RunRefused } from "./serp";
+import { reserveBudget, withReservation } from "./budget";
+import { EndpointDisabled, dataForSeoClient } from "./dataforseo-client";
 
 /**
  * Backlink verisi (DataForSEO Backlinks, canlı). next/* içe aktarmaz: worker ve web ortak kullanır.
@@ -51,10 +50,7 @@ export type BlDeps = { client?: BlClient; now?: Date };
 
 async function client(projectId: string, deps?: BlDeps): Promise<BlClient> {
   if (deps?.client) return deps.client;
-  const [login, password] = await Promise.all([getSecret(projectId, secretKey("DATAFORSEO", "login")), getSecret(projectId, secretKey("DATAFORSEO", "password"))]);
-  if (!login || !password) throw new DataForSeoNotConfigured();
-  const e = env();
-  return { creds: { login, password }, opts: { baseUrl: e.APP_ENV !== "production" ? e.DATAFORSEO_API_URL : undefined } };
+  return dataForSeoClient(projectId, { needs: ["backlinks.summary", "backlinks.referring_domains", "backlinks.anchors", "backlinks.new_lost"] });
 }
 
 export async function trackedFor(projectId: string) {
@@ -80,7 +76,15 @@ export async function startBacklinkRun(projectId: string, input: { kind: Backlin
   if (estimatedUsd > balance.maxCostPerRunUsd) throw new RunRefused(`Tahmini maliyet (${estimatedUsd.toFixed(4)} USD) tek çalıştırma üst sınırını (${balance.maxCostPerRunUsd} USD) aşıyor.`);
   await closeStale(projectId);
   if (await prisma.backlinkRun.findFirst({ where: { projectId, kind: input.kind, status: "RUNNING" }, select: { id: true } })) throw new RunRefused("Süren bir backlink çekimi var. Bitince yeniden deneyin.");
-  return prisma.backlinkRun.create({ data: { projectId, kind: input.kind, trigger: input.trigger, jobId: input.jobId ?? null, createdById: input.createdById ?? null, estimatedUsd } });
+  const resv = await reserveBudget(projectId, {
+    family: "backlinks",
+    label: input.kind === "GAP" ? `Bağlantı fırsatları (${tracked.length} rakip)` : `Backlink verisi (${tracked.length + 1} alan adı)`,
+    estimatedUsd,
+    trigger: input.trigger,
+    createdById: input.createdById,
+    query: { kind: input.kind, inputs: { tracked: tracked.map((t) => JSON.stringify(t)) } },
+  });
+  return withReservation(resv, "backlinks", () => prisma.backlinkRun.create({ data: { projectId, kind: input.kind, trigger: input.trigger, jobId: input.jobId ?? null, createdById: input.createdById ?? null, estimatedUsd } }));
 }
 
 type Ctx = { projectId: string; runId: string; jobId: string | null; c: BlClient };
@@ -97,10 +101,10 @@ async function step<T>(ctx: Ctx, endpoint: BlEndpoint, fn: () => Promise<{ data:
     return r.data;
   } catch (e) {
     const cost = e instanceof BacklinkTaskError ? round6(e.costUsd) : 0;
-    const message = e instanceof DataForSeoError ? e.message : "Beklenmeyen hata.";
-    if (!(e instanceof DataForSeoError)) console.error("[backlinks]", endpoint, e instanceof Error ? e.message : e);
+    const message = e instanceof DataForSeoError || e instanceof EndpointDisabled ? e.message : "Beklenmeyen hata.";
+    if (!(e instanceof DataForSeoError || e instanceof EndpointDisabled)) console.error("[backlinks]", endpoint, e instanceof Error ? e.message : e);
     await prisma.$transaction([
-      prisma.apiUsage.create({ data: { projectId: ctx.projectId, jobId: ctx.jobId, provider: "DATAFORSEO", endpoint: blEndpoint(endpoint), costUsd: cost, units: 0, ok: false } }),
+      ...(e instanceof EndpointDisabled ? [] : [prisma.apiUsage.create({ data: { projectId: ctx.projectId, jobId: ctx.jobId, provider: "DATAFORSEO", endpoint: blEndpoint(endpoint), costUsd: cost, units: 0, ok: false } })]),
       prisma.backlinkRun.update({ where: { id: ctx.runId }, data: { requestCount: { increment: 1 }, failedCount: { increment: 1 }, actualUsd: { increment: cost }, error: `${endpoint}: ${message}`.slice(0, 300) } }),
     ]);
     return null;

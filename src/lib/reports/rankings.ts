@@ -69,14 +69,16 @@ export function overtakes(pairs: KeywordPair[], names: Record<string, string>, l
 export function countTop(ms: (Measurement | null)[]) {
   let top3 = 0;
   let top10 = 0;
+  let top50 = 0;
   let measured = 0;
   for (const m of ms) {
     if (!m) continue;
     measured++;
     if (m.self !== null && m.self <= 3) top3++;
     if (m.self !== null && m.self <= 10) top10++;
+    if (m.self !== null && m.self <= 50) top50++;
   }
-  return { top3, top10, measured };
+  return { top3, top10, top50, measured };
 }
 
 /** Rakip karşılaştırması: Bifire + rakipler için ilk 3 / ilk 10 ve Bifire'nin önünde olduğu kelime sayısı. */

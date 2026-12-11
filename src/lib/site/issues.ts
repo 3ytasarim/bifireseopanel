@@ -1,5 +1,6 @@
 import type { PageType, Severity } from "@prisma/client";
 import type { Tone } from "@/components/ui/primitives";
+import { DUPLICATE_MIN_WORDS, SIMILAR_MIN_WORDS, similarPairs } from "./fingerprint";
 
 /**
  * Tarama sorun kuralları (saf modül). Girdi: bir taramanın ölçümleri + envanter; çıktı: (tür, URL) başına sorun listesi.
@@ -15,6 +16,8 @@ export const ISSUE_RULES: Record<string, { label: string; severity: Severity; he
   title_missing: { label: "Title eksik", severity: "HIGH", help: "Arama sonucunda başlık olarak görünen etiket yok." },
   title_long: { label: "Title çok uzun (65+ karakter)", severity: "LOW", help: "Arama sonucunda kesilebilir." },
   title_duplicate: { label: "Title başka sayfayla aynı", severity: "MEDIUM", help: "Her sayfanın başlığı ayırt edici olmalı." },
+  content_duplicate: { label: "Ana metin başka sayfayla birebir aynı", severity: "MEDIUM", help: "Google yalnız birini gösterir; diğerleri kopya sayılır. Metni farklılaştırın ya da canonical verin." },
+  content_similar: { label: "Ana metin başka sayfaya çok benzer", severity: "LOW", help: "Yalnız yer/ürün adı değişen şablon metinler ince içerik sayılabilir. Sayfaya özgü bilgi ekleyin." },
   meta_missing: { label: "Meta description eksik", severity: "MEDIUM", help: "Google kendi özetini seçer; tıklama oranı düşebilir." },
   meta_duplicate: { label: "Meta description başka sayfayla aynı", severity: "LOW", help: "Açıklamalar sayfaya özgü olmalı." },
   h1_missing: { label: "H1 yok", severity: "MEDIUM", help: "Sayfanın ana başlığı yok." },
@@ -49,6 +52,10 @@ export type MeasuredPage = {
   imagesMissingAlt: number;
   links: string[];
   isHtml: boolean;
+  /** Ana metin özetleri (kopya/benzer içerik). Eski ölçümlerde yok. */
+  wordCount?: number;
+  textHash?: string | null;
+  simhash?: string | null;
 };
 
 export type FoundIssue = { type: string; severity: Severity; url: string; detail: Record<string, unknown> };
@@ -73,6 +80,8 @@ export function evaluateIssues(measured: Map<string, MeasuredPage>, listed: Map<
 
   const titles = new Map<string, string[]>();
   const metas = new Map<string, string[]>();
+  const texts = new Map<string, string[]>();
+  const sims: { key: string; simhash: string }[] = [];
 
   for (const [url, m] of measured) {
     const isListed = listed.has(url);
@@ -101,6 +110,12 @@ export function evaluateIssues(measured: Map<string, MeasuredPage>, listed: Map<
     }
     if (!m.metaDescription) add("meta_missing", url);
     else metas.set(m.metaDescription, [...(metas.get(m.metaDescription) ?? []), url]);
+    // Kopya/benzer içerik: yalnız indekslenmesi istenen (noindex yok, canonical kendisi) sayfalar.
+    if (!noindex && (!m.canonical || m.canonical === url)) {
+      const words = m.wordCount ?? 0;
+      if (m.textHash && words >= DUPLICATE_MIN_WORDS) texts.set(m.textHash, [...(texts.get(m.textHash) ?? []), url]);
+      if (m.simhash && words >= SIMILAR_MIN_WORDS) sims.push({ key: url, simhash: m.simhash });
+    }
     if (m.h1Count === 0) add("h1_missing", url);
     if (m.h1Count > 1) add("h1_multiple", url, { count: m.h1Count });
     if (m.imagesMissingAlt > 0) add("img_alt_missing", url, { count: m.imagesMissingAlt });
@@ -116,6 +131,18 @@ export function evaluateIssues(measured: Map<string, MeasuredPage>, listed: Map<
 
   for (const [title, urls] of titles) if (urls.length > 1) for (const u of urls) add("title_duplicate", u, { title, others: urls.filter((x) => x !== u).slice(0, 5), count: urls.length });
   for (const [, urls] of metas) if (urls.length > 1) for (const u of urls) add("meta_duplicate", u, { others: urls.filter((x) => x !== u).slice(0, 5), count: urls.length });
+  const exact = new Set<string>();
+  for (const [, urls] of texts) {
+    if (urls.length < 2) continue;
+    for (const u of urls) {
+      exact.add(u);
+      add("content_duplicate", u, { others: urls.filter((x) => x !== u).slice(0, 5), count: urls.length });
+    }
+  }
+  for (const [u, list] of similarPairs(sims)) {
+    const others = list.filter((o) => !(exact.has(u) && exact.has(o.key))).sort((a, b) => a.distance - b.distance);
+    if (others.length) add("content_similar", u, { others: others.slice(0, 5).map((o) => o.key), count: others.length + 1, distance: others[0].distance });
+  }
 
   return out;
 }

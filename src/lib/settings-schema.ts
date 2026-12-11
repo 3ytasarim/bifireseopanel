@@ -1,4 +1,6 @@
 import { z } from "@/lib/zod";
+import { FAMILIES, type FamilyId } from "@/lib/dataforseo/catalog";
+import { locationsSchema, type LocationSettings } from "@/lib/serp/locations";
 
 /**
  * Panelden değiştirilebilen ayarların şeması ve varsayılanları (saf modül: sunucu/worker/test ortak kullanır).
@@ -24,6 +26,18 @@ export const measurementSchema = z.object({
   mapsZoom: z.coerce.number({ error: "Sayı girin." }).int("Tam sayı girin.").min(3, "En az 3 olmalı.").max(21, "En fazla 21 olmalı."),
 });
 export type MeasurementSettings = z.infer<typeof measurementSchema>;
+
+/** Aylık DataForSEO bütçesi (USD). 0 = sınır yok. Aile tavanları genel tavandan bağımsız uygulanır. */
+const familyIds = FAMILIES.map((f) => f.id) as [FamilyId, ...FamilyId[]];
+export const budgetSchema = z.object({
+  monthlyUsd: num(0, 10000),
+  families: z.object(Object.fromEntries(familyIds.map((id) => [id, num(0, 10000).default(0)])) as unknown as Record<FamilyId, z.ZodDefault<ReturnType<typeof num>>>),
+});
+export type BudgetSettings = { monthlyUsd: number; families: Record<FamilyId, number> };
+
+/** GA4'te dönüşüm sayılacak olay adları (ör. whatsapp_click, phone_click, form_submit). Boş = seçim yok. */
+export const conversionsSchema = z.object({ events: z.array(z.string().trim().min(1).max(100)).max(20) });
+export type ConversionSettings = z.infer<typeof conversionsSchema>;
 
 export const balanceSchema = z
   .object({
@@ -101,6 +115,18 @@ export const SETTING_DEFS = {
       mapsLng: 28.9784,
       mapsZoom: 11,
     } satisfies MeasurementSettings,
+  },
+  locations: {
+    schema: locationsSchema,
+    defaults: { list: [] } as LocationSettings,
+  },
+  conversions: {
+    schema: conversionsSchema,
+    defaults: { events: [] as string[] } satisfies ConversionSettings,
+  },
+  budget: {
+    schema: budgetSchema,
+    defaults: { monthlyUsd: 0, families: Object.fromEntries(FAMILIES.map((f) => [f.id, 0])) as Record<FamilyId, number> } satisfies BudgetSettings,
   },
   balance: {
     schema: balanceSchema,
